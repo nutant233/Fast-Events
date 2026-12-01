@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.nutant.mixine2e.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "MixinPosterMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
