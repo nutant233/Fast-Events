@@ -9,10 +9,21 @@ import org.objectweb.asm.tree.ClassNode;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class FastEventsPlugin implements ILaunchPluginService {
 
     private static final Logger LOGGER = LogManager.getLogger("FastEvents");
+
+    /** Mixin targets we already reported, so the skip log stays a single line per class. */
+    private static final Set<String> SKIPPED_MIXIN_TARGETS = ConcurrentHashMap.newKeySet();
+
+    static {
+        // Register with Mixin as early as possible: a Mixin-target class processed before this mod's first
+        // launch-plugin callback would otherwise miss the post-Mixin rewrite.
+        MixinPostRewrite.register();
+    }
 
     private static final EnumSet<Phase> HANDLE = EnumSet.of(Phase.AFTER);
     private static final EnumSet<Phase> SKIP = EnumSet.noneOf(Phase.class);
@@ -62,6 +73,13 @@ public final class FastEventsPlugin implements ILaunchPluginService {
 
     @Override
     public int processClassWithFlags(final Phase phase, final ClassNode classNode, final Type classType, final String reason) {
+        MixinPostRewrite.register();
+        if (MixinAware.isTarget(classNode.name)) {
+            if (SKIPPED_MIXIN_TARGETS.add(classNode.name)) {
+                LOGGER.info("[FastEvents] not rewriting {} in the launch phase (Mixin target; rewritten after Mixin)", classNode.name);
+            }
+            return ComputeFlags.NO_REWRITE;
+        }
         if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
