@@ -98,6 +98,21 @@ final class DispatchGen implements Opcodes {
     }
 
     private static Step classify(final IEventListener listener, final int index) {
+        final Step step = classifyUnwrapped(listener, index);
+        if (step.kind == Kind.MARKER) {
+            return step;
+        }
+        // The custom invoker must receive the listener wrapper, even when normal dispatch can safely
+        // inline its body. The wrapper owns cancellation/generic filtering, and the invoker may inspect it.
+        final String[] types = java.util.Arrays.copyOf(step.types, step.types.length + 1);
+        final Object[] args = java.util.Arrays.copyOf(step.args, step.args.length + 1);
+        types[types.length - 1] = LISTENER_DESC;
+        args[args.length - 1] = listener instanceof FastDispatch.DirectListener direct && direct.original != null
+                ? direct.original : listener;
+        return new Step(step.kind, types, args, step.receiveCancelled, step.priority, step.index);
+    }
+
+    private static Step classifyUnwrapped(final IEventListener listener, final int index) {
         if (listener instanceof EventPriority priority) {
             return new Step(Kind.MARKER, NO_TYPES, NO_ARGS, true, priority, index);
         }
@@ -327,7 +342,7 @@ final class DispatchGen implements Opcodes {
                 mv.visitFieldInsn(GETSTATIC, PRIORITY, step.priority.name(), PRIORITY_DESC);
             } else {
                 mv.visitVarInsn(ALOAD, 0);
-                mv.visitFieldInsn(GETFIELD, name, field(step, 0), step.types[0]);
+                mv.visitFieldInsn(GETFIELD, name, field(step, step.types.length - 1), LISTENER_DESC);
             }
             mv.visitVarInsn(ALOAD, 1);
             mv.visitMethodInsn(INVOKEINTERFACE, INVOKER, "invoke", INVOKER_ARGS, true);

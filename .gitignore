@@ -26,3 +26,4 @@ tools/out-old/
 release/
 tools/mixin-e2e/server.log
 tools/mixin-e2e/manifest.txt
+tools/cp.txt

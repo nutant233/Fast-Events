@@ -30,7 +30,9 @@ $jars = @(
     (Find-Jar 'org.ow2.asm' 'asm-analysis' '9.7.1'),
     (Find-Jar 'org.jetbrains' 'annotations' '13.0'),
     (Find-Jar 'net.jodah' 'typetools' '0.6.3'),
-    (Find-Jar 'net.minecraftforge' 'forgespi' '6.0.0')
+    (Find-Jar 'net.minecraftforge' 'forgespi' '6.0.0'),
+    (Find-Jar 'org.spongepowered' 'mixin' '0.8.5'),
+    (Find-Jar 'cpw.mods' 'securejarhandler' '2.1.10')
 )
 $cp = $jars -join ';'
 Set-Content (Join-Path $PSScriptRoot 'cp.txt') $cp -Encoding ascii
@@ -53,7 +55,7 @@ $sources += Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.j
 $sources += Get-ChildItem (Join-Path $PSScriptRoot 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
 
 Write-Host "compiling $($sources.Count) sources (eventbus 6.0.3) ..."
-& javac --release 17 -encoding UTF-8 -cp $cp -d $out $sources
+& javac --release 17 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "running harness (eventbus 6.0.3) ..."

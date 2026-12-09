@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.nutant'
-version = '1.19-26.10.5'
+version = '1.19-26.12.1'
 
 base {
     archivesName = 'fastevents'

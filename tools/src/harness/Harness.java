@@ -38,7 +38,7 @@ public final class Harness {
 
         final int originalMaxStack = maxStack(before, "postNew");
         final PostCallRewriter rewriter = new PostCallRewriter();
-        check(rewriter.rewrite(before) == 12, "应改写 6 个 post + 3 个 addListener + 1 个 addGenericListener + 1 个 register + 1 个 unregister，实际 "
+        check(rewriter.rewrite(before) == 10, "只改写 Forge 全局总线的 10 个调用，实际 "
                 + (rewriter.postSites + rewriter.hookSites));
 
         check(rewriter.guardSites == 3, "应有 2 个调用点插 guard，实际 " + rewriter.guardSites);
@@ -60,11 +60,13 @@ public final class Harness {
         check(count(after, "postWrapped", "io/github/nutant/fastevents/FastDispatch") == 1,
                 "post(Event, IEventBusInvokeDispatcher) 应被改写 1 次");
         check(count(after, "bump", "io/github/nutant/fastevents/FastDispatch") == 0, "不应再插入 bump");
-        check(count(after, "addListener", "io/github/nutant/fastevents/FastDispatch") == 3, "addListener 应被改写 3 次");
+        check(count(after, "addListener", "io/github/nutant/fastevents/FastDispatch") == 2, "全局总线 addListener 应改写 2 次");
+        check(count(after, "register", "io/github/nutant/fastevents/FastDispatch") == 0, "参数总线 register 不改写");
         check(count(after, "addGenericListener", "io/github/nutant/fastevents/FastDispatch") == 1,
                 "addGenericListener 应被改写 1 次");
         check(count(after, "unregister", "io/github/nutant/fastevents/FastDispatch") == 1, "unregister 应被改写 1 次");
-        check(count(after, "addListener", "net/minecraftforge/eventbus/api/IEventBus") == 0, "IEventBus.addListener 应清零");
+        check(count(after, "addListener", "net/minecraftforge/eventbus/api/IEventBus") == 1, "参数总线 addListener 保持原生");
+        check(count(after, "register", "net/minecraftforge/eventbus/api/IEventBus") == 1, "参数总线 register 保持原生");
         check(count(after, "addGenericListener", "net/minecraftforge/eventbus/api/IEventBus") == 0,
                 "IEventBus.addGenericListener 应清零");
         check(maxStack(after, "postNew") >= originalMaxStack, "postNew 的 maxStack 不应变小");

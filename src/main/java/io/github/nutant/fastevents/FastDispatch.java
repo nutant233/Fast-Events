@@ -30,7 +30,7 @@ public final class FastDispatch {
 
     private static final ConcurrentHashMap<Key, Entry> DISPATCHERS = new ConcurrentHashMap<>();
 
-    private static volatile boolean anyCached;
+    private static long generation; // Guarded by HOLDERS; also detects reentrant invalidation.
 
     private static final ConcurrentHashMap<Object, List<Registration>> REGISTERED = new ConcurrentHashMap<>();
 
@@ -51,7 +51,7 @@ public final class FastDispatch {
         }
         final Binding cached = lookup(holder, type);
         if (cached != null) {
-            return cached.dispatcher != Dispatcher.EMPTY;
+            return (AUDIT ? auditForType(bus, type, holder, cached) : cached.dispatcher) != Dispatcher.EMPTY;
         }
         final Dispatcher dispatcher = resolveForType(bus, type, holder);
         return dispatcher == null || dispatcher != Dispatcher.EMPTY;
@@ -225,9 +225,12 @@ public final class FastDispatch {
             if (id >= 0) {
                 final ListenerList list = EventListenerHelper.getListenerList(eventType);
                 final ConsumerListener<T> listener = new ConsumerListener<>(consumer, receiveCancelled);
-                list.register(id, priority, listener);
-                REGISTERED.computeIfAbsent(consumer, key -> Collections.synchronizedList(new ArrayList<>(2)))
-                        .add(new Registration(list, eventType, listener));
+                REGISTERED.compute(consumer, (key, registrations) -> {
+                    list.register(id, priority, listener);
+                    final List<Registration> result = registrations == null ? new ArrayList<>(2) : registrations;
+                    result.add(new Registration(list, eventType, listener));
+                    return result;
+                });
                 invalidateClass(eventType, id);
                 return;
             }
@@ -279,9 +282,12 @@ public final class FastDispatch {
             if (id >= 0) {
                 final ListenerList list = EventListenerHelper.getListenerList(eventType);
                 final ConsumerListener<T> listener = new ConsumerListener<>(consumer, receiveCancelled, filter);
-                list.register(id, priority, listener);
-                REGISTERED.computeIfAbsent(consumer, key -> Collections.synchronizedList(new ArrayList<>(2)))
-                        .add(new Registration(list, eventType, listener));
+                REGISTERED.compute(consumer, (key, registrations) -> {
+                    list.register(id, priority, listener);
+                    final List<Registration> result = registrations == null ? new ArrayList<>(2) : registrations;
+                    result.add(new Registration(list, eventType, listener));
+                    return result;
+                });
                 invalidateClass(eventType, id);
                 return;
             }
@@ -303,7 +309,7 @@ public final class FastDispatch {
             return;
         }
         boolean targeted = false;
-        for (final Class<? extends Event> type : subscribedTypes(target.getClass())) {
+        for (final Class<? extends Event> type : subscribedTypes(target instanceof Class<?> cls ? cls : target.getClass())) {
             invalidateClass(type, id);
             targeted = true;
         }
@@ -331,7 +337,7 @@ public final class FastDispatch {
             return;
         }
         // the object's own @SubscribeEvent methods are gone now: drop only the dispatchers of their classes
-        for (final Class<? extends Event> type : subscribedTypes(object.getClass())) {
+        for (final Class<? extends Event> type : subscribedTypes(object instanceof Class<?> cls ? cls : object.getClass())) {
             invalidateClass(type, id);
             targeted = true;
         }
@@ -401,15 +407,13 @@ public final class FastDispatch {
     }
 
     public static void invalidate() {
-        if (!anyCached) {
-            return;
-        }
         synchronized (HOLDERS) {
+            generation++;
             for (final Holder holder : HOLDERS) {
                 clear(holder);
             }
+            DISPATCHERS.clear();
         }
-        DISPATCHERS.clear();
     }
 
     /**
@@ -418,10 +422,8 @@ public final class FastDispatch {
      * a dispatcher when the array really changed, so the generated classes are not thrown away.
      */
     static void invalidateSoft() {
-        if (!anyCached) {
-            return;
-        }
         synchronized (HOLDERS) {
+            generation++;
             for (final Holder holder : HOLDERS) {
                 clear(holder);
             }
@@ -429,17 +431,15 @@ public final class FastDispatch {
     }
 
     static void invalidateClass(final Class<?> type, final int busId) {
-        if (!anyCached) {
-            return;
-        }
         synchronized (HOLDERS) {
+            generation++;
             for (final Holder holder : HOLDERS) {
                 if (matches(holder, type)) {
                     clear(holder);
                 }
             }
+            DISPATCHERS.keySet().removeIf(key -> key.busId == busId && type.isAssignableFrom(key.type));
         }
-        DISPATCHERS.keySet().removeIf(key -> key.busId == busId && type.isAssignableFrom(key.type));
     }
 
     private static void clear(final Holder holder) {
@@ -468,30 +468,37 @@ public final class FastDispatch {
     }
 
     private static Dispatcher resolve(final IEventBus bus, final Event event, final Holder holder) {
-        if (isShutdown(bus)) {
-            return null;
+        synchronized (HOLDERS) {
+            for (;;) {
+                if (isShutdown(bus)) return null;
+                final int id = busId(bus);
+                if (id < 0) return null;
+                final long before = generation;
+                final Dispatcher result = resolve(bus, event.getClass(), id,
+                        event.getListenerList().getListeners(id), holder, before);
+                if (before == generation) return result;
+            }
         }
-        final int id = busId(bus);
-        if (id < 0) {
-            return null;
-        }
-        return resolve(bus, event.getClass(), id, event.getListenerList().getListeners(id), holder);
     }
 
     private static Dispatcher resolveForType(final IEventBus bus, final Class<? extends Event> type,
                                              final Holder holder) {
-        if (isShutdown(bus)) {
-            return null;
+        // Only cold resolution/publication is serialized with invalidation. Cache hits stay lock-free.
+        synchronized (HOLDERS) {
+            for (;;) {
+                if (isShutdown(bus)) return null;
+                final int id = busId(bus);
+                if (id < 0) return null;
+                final long before = generation;
+                final Dispatcher result = resolve(bus, type, id,
+                        EventListenerHelper.getListenerList(type).getListeners(id), holder, before);
+                if (before == generation) return result;
+            }
         }
-        final int id = busId(bus);
-        if (id < 0) {
-            return null;
-        }
-        return resolve(bus, type, id, EventListenerHelper.getListenerList(type).getListeners(id), holder);
     }
 
     private static Dispatcher resolve(final IEventBus bus, final Class<? extends Event> type, final int id,
-                                      final IEventListener[] original, final Holder holder) {
+                                      final IEventListener[] original, final Holder holder, final long before) {
         final Key key = new Key(type, id);
         Entry entry = DISPATCHERS.get(key);
         if (entry == null || entry.original != original) {
@@ -503,12 +510,13 @@ public final class FastDispatch {
                         report(type, flattened);
                     }
                     entry = new Entry(original, DispatchGen.create(type, flattened));
+                    if (generation != before) return null;
                     DISPATCHERS.put(key, entry);
                 }
             }
         }
+        if (generation != before) return null;
         publish(holder, type, original, entry.dispatcher);
-        anyCached = true;
         return entry.dispatcher;
     }
 
@@ -516,16 +524,20 @@ public final class FastDispatch {
                                     final Binding cached) {
         final int id = busId(bus);
         final IEventListener[] original = cached.original == null ? EMPTY : cached.original;
-        if (original.length == 0) {
-            return cached.dispatcher;
-        }
         final IEventListener[] current = event.getListenerList().getListeners(id);
         if (current != original) {
             LOGGER.error("[FastEvents] stale listener array for {} ({} -> {}); late registration detected", event.getClass().getName(), original.length, current.length);
-            final Dispatcher fresh = resolve(bus, event, holder);
-            return fresh == null ? cached.dispatcher : fresh;
+            return resolve(bus, event, holder);
         }
         return cached.dispatcher;
+    }
+
+    private static Dispatcher auditForType(final IEventBus bus, final Class<? extends Event> type,
+                                           final Holder holder, final Binding cached) {
+        final int id = busId(bus);
+        if (id < 0) return null;
+        final IEventListener[] current = EventListenerHelper.getListenerList(type).getListeners(id);
+        return current != cached.original ? resolveForType(bus, type, holder) : cached.dispatcher;
     }
 
     private static int busId(final IEventBus bus) {
