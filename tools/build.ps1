@@ -1,5 +1,5 @@
-# 离线编译 + 运行 harness（不需要 Gradle、不需要 Minecraft）
-# 基线：1.18.2 最新 Forge（40.3.x → eventbus 5.0.3）；再带 -Deventbus.namelisteners=true 跑一遍
+# Offline compile and run the harness without Gradle or Minecraft.
+# Forge 1.18.2 uses eventbus 5.0.3; also verify named listeners.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -30,7 +30,8 @@ $jars = @(
     (Find-Jar 'org.ow2.asm' 'asm-analysis' '9.7.1'),
     (Find-Jar 'org.jetbrains' 'annotations' '13.0'),
     (Find-Jar 'net.jodah' 'typetools' '0.6.3'),
-    (Find-Jar 'net.minecraftforge' 'forgespi' '4.0.15-4.x')
+    (Find-Jar 'net.minecraftforge' 'forgespi' '4.0.15-4.x'),
+    (Find-Jar 'cpw.mods' 'securejarhandler' '2.1.10')
 )
 $cp = $jars -join ';'
 Set-Content (Join-Path $PSScriptRoot 'cp.txt') $cp -Encoding ascii
@@ -44,7 +45,7 @@ $sources += Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.j
 $sources += Get-ChildItem (Join-Path $PSScriptRoot 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
 
 Write-Host "compiling $($sources.Count) sources (eventbus 5.0.3) ..."
-& javac --release 17 -encoding UTF-8 -cp $cp -d $out $sources
+& javac --release 17 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "running harness (eventbus 5.0.3) ..."
@@ -61,8 +62,17 @@ Write-Host "running concurrency check (posts from several threads while registra
 & java -cp "$cp;$out" harness.RaceCheck
 $rc4 = $LASTEXITCODE
 
+foreach ($flags in @(@(), @('-Dfastevents.audit=true'), @('-Dfastevents.audit=true', '-Dfastevents.diag=true'))) {
+    & java @flags -cp "$cp;$out" io.github.nutant.fastevents.CacheConsistencyCheck
+    $rc4 = $rc4 -bor $LASTEXITCODE
+}
+& java -cp "$cp;$out" io.github.nutant.fastevents.WrappedDispatchCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
+& java '-Deventbus.namelisteners=true' -cp "$cp;$out" io.github.nutant.fastevents.WrappedDispatchCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
+
 Write-Host ""
-Write-Host "bench（一个用例一个 JVM）:"
+Write-Host "bench (one JVM per case):"
 $cases = @('eight-native','eight-fast','eight-markers','eight-dispatch-only','alloc','asm-native','asm-fast','arg1-native','arg1-fast','generic-native','generic-fast','alt-native','alt-shared','alt-split','alt3-native','alt3-shared','alt3-split','multi16-native','multi16-shared','multi16-split','asm-parse','asm-wrapper-gen','lambda-gen','unregister-all','unregister-one')
 foreach ($c in $cases) {
     Write-Host ("  [" + $c + "]")

@@ -132,15 +132,13 @@ public final class PostCallRewriter {
             if (frame == null) {
                 continue;
             }
-            final boolean verified = isForgeBus(receiver(frame, call.desc));
+            if (!isForgeBus(receiver(frame, call.desc))) {
+                continue;
+            }
 
             if (!"post".equals(call.name)) {
                 method.instructions.set(call, new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, call.name, "(" + BUS_DESC + call.desc.substring(1), false));
                 this.hookSites++;
-                continue;
-            }
-
-            if (!verified) {
                 continue;
             }
 
