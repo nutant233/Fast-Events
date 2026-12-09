@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.nutant'
-version = '1.16-26.10.5'
+version = '1.16-26.12.1'
 
 base {
     archivesName = 'fastevents'
@@ -27,7 +27,7 @@ repositories {
     maven { url = 'https://maven.minecraftforge.net/' }
 }
 
-// 全部 compileOnly：这些类在启动器/游戏运行时都已经存在，jar 里不能打包它们
+// Runtime-provided dependencies must not be bundled in the jar.
 dependencies {
     compileOnly 'net.minecraftforge:eventbus:4.0.0'
     compileOnly('net.minecraftforge:forgespi:3.2.0') { transitive = false }
@@ -51,7 +51,7 @@ jar {
     }
 }
 
-// 离线验证：不依赖 MC，直接跑 tools/build.ps1 里的同一套编译 + harness
+// Offline verification uses the same compilation and harness as tools/build.ps1.
 tasks.register('harness', Exec) {
     group = 'verification'
     commandLine 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',

@@ -1,4 +1,4 @@
-# Build and verify the 1.16.5 branch.
+# Offline compile and run the harness without Gradle or Minecraft.
 #   1) main sources compile to Java 8 bytecode (1.16.5 runs on Java 8)
 #   2) the harness (Java 17, development only) checks rewriting and dispatch semantics
 #   3) tools/src8 runs on a real Java 8 runtime: it proves the ClassLoader-based dispatcher
@@ -56,7 +56,7 @@ New-Item -ItemType Directory $out | Out-Null
 #    sun.misc.Unsafe and the field offsets it provides are on the hot path.
 $main = @(Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 Write-Host "compiling $($main.Count) main sources (java 8 bytecode, eventbus 4.0.0) ..."
-& javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -cp $cp -d $out $main
+& javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp $cp -d $out $main
 if ($LASTEXITCODE -ne 0) { throw "javac (main) failed" }
 
 # 2) harness: Java 17, development only, compiled against the main classes
@@ -65,7 +65,7 @@ Remove-Item $harnessOut -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $harnessOut | Out-Null
 $harness = @(Get-ChildItem (Join-Path $PSScriptRoot 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 Write-Host "compiling $($harness.Count) harness sources (--release 17) ..."
-& javac --release 17 -encoding UTF-8 -nowarn -cp "$cp;$out" -d $harnessOut $harness
+& javac --release 17 -encoding UTF-8 -nowarn -proc:none -cp "$cp;$out" -d $harnessOut $harness
 if ($LASTEXITCODE -ne 0) { throw "javac (harness) failed" }
 
 Write-Host "running harness (eventbus 4.0.0) ..."
@@ -82,6 +82,15 @@ Write-Host "running concurrency check (posts from several threads while registra
 & java -cp "$cp;$out;$harnessOut" harness.RaceCheck
 $rc4 = $LASTEXITCODE
 
+foreach ($flags in @(@(), @('-Dfastevents.audit=true'), @('-Dfastevents.audit=true', '-Dfastevents.diag=true'))) {
+    & java @flags -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.CacheConsistencyCheck
+    $rc4 = $rc4 -bor $LASTEXITCODE
+}
+& java -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.WrappedDispatchCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
+& java '-Deventbus.namelisteners=true' -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.WrappedDispatchCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
+
 # 3) Java 8 smoke test and timing
 $java8 = Find-Java8
 $rc3 = 0
@@ -92,7 +101,7 @@ if ($java8) {
     $smoke = @(Get-ChildItem (Join-Path $PSScriptRoot 'src8') -Recurse -Filter *.java | Where-Object { $_.FullName -notmatch '\\probe\\' } | ForEach-Object { $_.FullName })
     Write-Host ""
     Write-Host "compiling $($smoke.Count) smoke sources (java 8) ..."
-    & javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -cp "$cp;$out" -d $smokeOut $smoke (Join-Path $PSScriptRoot 'src\net\minecraftforge\common\MinecraftForge.java')
+    & javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp "$cp;$out" -d $smokeOut $smoke (Join-Path $PSScriptRoot 'src\net\minecraftforge\common\MinecraftForge.java')
     if ($LASTEXITCODE -ne 0) { throw "javac (smoke) failed" }
     # probe class for the class loader check: compiled but deliberately NOT on the runtime classpath
     $probeOut = Join-Path $PSScriptRoot 'probe-out'

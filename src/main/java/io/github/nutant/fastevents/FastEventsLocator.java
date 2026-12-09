@@ -11,6 +11,7 @@ import org.apache.logging.log4j.Logger;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +33,10 @@ public final class FastEventsLocator implements IModLocator {
             return;
         }
         try {
+            if (Launcher.INSTANCE == null) {
+                // Not running under ModLauncher (e.g. the offline harness): nothing to inject into.
+                return;
+            }
             final Field launchPlugins = Launcher.class.getDeclaredField("launchPlugins");
             launchPlugins.setAccessible(true);
             final Object handler = launchPlugins.get(Launcher.INSTANCE);
@@ -41,9 +46,11 @@ public final class FastEventsLocator implements IModLocator {
             final Field pluginsField = LaunchPluginHandler.class.getDeclaredField("plugins");
             pluginsField.setAccessible(true);
             @SuppressWarnings("unchecked") final Map<String, ILaunchPluginService> plugins = (Map<String, ILaunchPluginService>) pluginsField.get(handler);
-            plugins.put("fastevents", new FastEventsPlugin());
+            final Map<String, ILaunchPluginService> ordered = new LinkedHashMap<>(plugins);
+            ordered.put("fastevents", new FastEventsPlugin());
+            pluginsField.set(handler, ordered);
             injected = true;
-            LOGGER.info("[FastEvents] launch plugin injected, every EVENT_BUS call site will be rewritten");
+            LOGGER.info("[FastEvents] launch plugin order: {}", String.join(", ", ordered.keySet()));
         } catch (final Throwable throwable) {
             LOGGER.error("[FastEvents] failed to inject the modlauncher launch plugin, this install is inactive; "
                     + "put the jar on the launch classpath instead", throwable);
