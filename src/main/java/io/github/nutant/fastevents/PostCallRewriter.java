@@ -49,10 +49,6 @@ public final class PostCallRewriter {
                         && BUS_OWNER.equals(field.owner) && BUS_FIELD.equals(field.name)) {
                     return true;
                 }
-                if (insn instanceof MethodInsnNode call && insn.getOpcode() == Opcodes.INVOKEINTERFACE
-                        && EVENTBUS.equals(call.owner) && isRewriteTarget(call)) {
-                    return true;
-                }
             }
         }
         return false;
@@ -101,14 +97,12 @@ public final class PostCallRewriter {
                 continue;
             }
 
+            if (!isForgeBus(receiver(frame, call.desc))) continue;
+
             if (!"post".equals(call.name)) {
                 method.instructions.set(call, new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, call.name,
                         "(" + BUS_DESC + call.desc.substring(1), false));
                 this.hookSites++;
-                continue;
-            }
-
-            if (!isForgeBus(receiver(frame, call.desc))) {
                 continue;
             }
 

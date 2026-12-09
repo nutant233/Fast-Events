@@ -11,6 +11,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.lang.reflect.Field;
 import java.util.Map;
+import java.util.LinkedHashMap;
 
 public final class FastEventsLocator implements IModFileCandidateLocator {
 
@@ -29,7 +30,7 @@ public final class FastEventsLocator implements IModFileCandidateLocator {
         try {
             final Object launcher = Launcher.INSTANCE;
             if (launcher == null) {
-                fail("modlauncher is not running yet", null);
+                // Not running under ModLauncher (e.g. the offline harness): nothing to inject into.
                 return;
             }
             final Object handler = UnsafeAccess.read(launcher, Launcher.class, "launchPlugins");
@@ -46,8 +47,10 @@ public final class FastEventsLocator implements IModFileCandidateLocator {
             if (existing != null) {
                 return;
             }
-            map.put("fastevents", new FastEventsPlugin());
-            LOGGER.info("[FastEvents] launch plugin injected, every EVENT_BUS call site will be rewritten");
+            final Map<String, ILaunchPluginService> ordered = new LinkedHashMap<>(map);
+            ordered.put("fastevents", new FastEventsPlugin());
+            UnsafeAccess.write(pluginHandler, LaunchPluginHandler.class, "plugins", ordered);
+            LOGGER.info("[FastEvents] launch plugin order: {}", String.join(", ", ordered.keySet()));
         } catch (final Throwable throwable) {
             fail("cannot inject the launch plugin", throwable);
         }
@@ -72,6 +75,11 @@ public final class FastEventsLocator implements IModFileCandidateLocator {
             }
             UNSAFE = unsafe;
             OK = unsafe != null;
+        }
+
+        static void write(final Object target, final Class<?> owner, final String name, final Object value) throws Exception {
+            if (!OK) throw new IllegalStateException("Unsafe is unavailable");
+            UNSAFE.putObject(target, UNSAFE.objectFieldOffset(owner.getDeclaredField(name)), value);
         }
 
         static Object read(final Object target, final Class<?> owner, final String name) throws Exception {

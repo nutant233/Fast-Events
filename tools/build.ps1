@@ -42,7 +42,7 @@ $sources += Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.j
 $sources += Get-ChildItem (Join-Path $PSScriptRoot 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
 
 Write-Host "compiling $($sources.Count) sources (bus 8.0.5) ..."
-& javac --release 21 -encoding UTF-8 -cp $cp -d $out $sources
+& javac --release 21 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "running harness (bus 8.0.5) ..."
@@ -70,12 +70,19 @@ Write-Host "running cancellation semantics check ..."
 $rc5 = $LASTEXITCODE
 
 Write-Host ""
-Write-Host "bench（一个用例一个 JVM）:"
+Write-Host "running cache consistency check ..."
+& java -cp "$cpRun;$out" harness.CacheConsistencyCheck
+$rc6 = $LASTEXITCODE
+& java '-Dfastevents.audit=true' -cp "$cpRun;$out" harness.CacheConsistencyCheck
+$rc6 = $rc6 -bor $LASTEXITCODE
+
+Write-Host ""
+Write-Host "bench (one JVM per case):"
 $cases = @('post-native','post-fast','subscribe-native','subscribe-fast','mixed-shared','mixed-split','alloc','rewrite')
 foreach ($case in $cases) {
     Write-Host ("  [" + $case + "]")
     & java -cp "$cpRun;$out" harness.Bench $case | Where-Object { $_ -match 'ns/post' }
 }
 
-Write-Host ("rc1=" + $rc1 + " rc2=" + $rc2 + " rc3=" + $rc3 + " rc4=" + $rc4 + " rc5=" + $rc5)
-exit ($rc1 -bor $rc2 -bor $rc3 -bor $rc4 -bor $rc5)
+Write-Host ("rc1=" + $rc1 + " rc2=" + $rc2 + " rc3=" + $rc3 + " rc4=" + $rc4 + " rc5=" + $rc5 + " rc6=" + $rc6)
+exit ($rc1 -bor $rc2 -bor $rc3 -bor $rc4 -bor $rc5 -bor $rc6)

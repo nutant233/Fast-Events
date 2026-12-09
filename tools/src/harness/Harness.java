@@ -34,9 +34,9 @@ public final class Harness {
         final ClassNode before = parse(original);
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(before);
-        check(changed == 7, "应改写 4 个 post + 3 个注册钩子，实际 " + changed);
+        check(changed == 5, "应改写 4 个 post + 1 个 NeoForge 注册钩子，实际 " + changed);
         check(rewriter.postSites == 4, "post 调用点应为 4，实际 " + rewriter.postSites);
-        check(rewriter.hookSites == 3, "注册/注销钩子应为 3，实际 " + rewriter.hookSites);
+        check(rewriter.hookSites == 1, "NeoForge 注册/注销钩子应为 1，实际 " + rewriter.hookSites);
         final int expectedGuards = PostCallRewriter.guardEnabled ? 2 : 0;
         check(rewriter.guardSites == expectedGuards, "guard 调用点数应为 " + expectedGuards + "，实际 " + rewriter.guardSites);
         check(holderFields(before) == 4, "应注入 4 个 Holder 字段，实际 " + holderFields(before));
@@ -49,8 +49,8 @@ public final class Harness {
         check(count(after, "post", PostCallRewriter.HELPER) == 4, "NeoForge 总线上的 post 应为 4，实际 "
                 + count(after, "post", PostCallRewriter.HELPER));
         check(count(after, "addListener", PostCallRewriter.HELPER) == 1, "addListener 应被改写 1 次");
-        check(count(after, "register", PostCallRewriter.HELPER) == 1, "register 应被改写 1 次");
-        check(count(after, "unregister", PostCallRewriter.HELPER) == 1, "unregister 应被改写 1 次");
+        check(count(after, "register", PostCallRewriter.HELPER) == 0 && count(after, "register", PostCallRewriter.EVENTBUS) == 1, "其他 bus register 保持原生");
+        check(count(after, "unregister", PostCallRewriter.HELPER) == 0 && count(after, "unregister", PostCallRewriter.EVENTBUS) == 1, "其他 bus unregister 保持原生");
 
         final ClassNode twice = parse(transformed);
         check(new PostCallRewriter().rewrite(twice) == 0, "第二次改写不应再改动");
