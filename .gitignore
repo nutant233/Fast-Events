@@ -19,3 +19,6 @@ src/generated/
 tools/harness-only/
 tools/out-old/
 release/
+tools/mixin-e2e/manifest.txt
+tools/mixin-e2e/server.log
+tools/cp.txt
