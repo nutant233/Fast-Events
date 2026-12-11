@@ -24,11 +24,12 @@ $core = @(
     (Find-Jar 'org.ow2.asm' 'asm' '9.7.1'),
     (Find-Jar 'org.ow2.asm' 'asm-tree' '9.7.1'),
     (Find-Jar 'org.ow2.asm' 'asm-analysis' '9.7.1'),
+    (Find-Jar 'org.ow2.asm' 'asm-util' '9.7.1'),
     (Find-Jar 'org.apache.logging.log4j' 'log4j-api' '2.17.1'),
     (Find-Jar 'org.jetbrains' 'annotations' '13.0')
 )
 # 运行时需要 bus 的传递依赖
-$runtime = @((Find-Jar 'net.jodah' 'typetools' '0.8.3'))
+$runtime = @((Find-Jar 'net.jodah' 'typetools' '0.6.3'))
 $cp = ($core -join ';')
 $cpRun = (($core + $runtime) -join ';')
 Set-Content (Join-Path $PSScriptRoot 'cp.txt') $cp -Encoding ascii
@@ -45,44 +46,21 @@ Write-Host "compiling $($sources.Count) sources (bus 8.0.5) ..."
 & javac --release 21 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
-Write-Host "running harness (bus 8.0.5) ..."
-& java -cp "$cpRun;$out" harness.Harness
-$rc1 = $LASTEXITCODE
-
-Write-Host ""
-Write-Host "running harness (bus 8.0.5, -Dfastevents.audit=true) ..."
-& java '-Dfastevents.audit=true' -cp "$cpRun;$out" harness.Harness
-$rc2 = $LASTEXITCODE
-
-Write-Host ""
-Write-Host "running harness (bus 8.0.5, -Dfastevents.guard=false) ..."
-& java '-Dfastevents.guard=false' -cp "$cpRun;$out" harness.Harness
-$rc3 = $LASTEXITCODE
-
-Write-Host ""
-Write-Host "running concurrency check (posts from several threads while registrations clear the cache) ..."
-& java -cp "$cpRun;$out" harness.RaceCheck
-$rc4 = $LASTEXITCODE
-
-Write-Host ""
-Write-Host "running cancellation semantics check ..."
-& java -cp "$cpRun;$out" harness.CancelCheck
-$rc5 = $LASTEXITCODE
-
-Write-Host ""
-Write-Host "running cache consistency check ..."
-& java -cp "$cpRun;$out" harness.CacheConsistencyCheck
-$rc6 = $LASTEXITCODE
-& java '-Dfastevents.audit=true' -cp "$cpRun;$out" harness.CacheConsistencyCheck
-$rc6 = $rc6 -bor $LASTEXITCODE
-
-Write-Host ""
-Write-Host "bench (one JVM per case):"
-$cases = @('post-native','post-fast','subscribe-native','subscribe-fast','mixed-shared','mixed-split','alloc','rewrite')
-foreach ($case in $cases) {
-    Write-Host ("  [" + $case + "]")
-    & java -cp "$cpRun;$out" harness.Bench $case | Where-Object { $_ -match 'ns/post' }
+$tests = @(
+    'harness.Harness', 'harness.PostRewriteCheck', 'harness.RaceCheck',
+    'harness.CancelCheck', 'harness.CacheConsistencyCheck', 'harness.TrackingBusCheck',
+    'harness.BusDifferentialCheck', 'io.github.nutant.fastevents.HolderCacheCheck',
+    'io.github.nutant.fastevents.StateDependencyCheck', 'io.github.nutant.fastevents.Pr38Check'
+)
+foreach ($test in $tests) {
+    & java -cp "$cpRun;$out" $test
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-
-Write-Host ("rc1=" + $rc1 + " rc2=" + $rc2 + " rc3=" + $rc3 + " rc4=" + $rc4 + " rc5=" + $rc5 + " rc6=" + $rc6)
-exit ($rc1 -bor $rc2 -bor $rc3 -bor $rc4 -bor $rc5 -bor $rc6)
+& java '-Dfastevents.steps=0' -cp "$cpRun;$out" harness.BusDifferentialCheck
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& java '-Deventbus.checkTypesOnDispatch=true' -cp "$cpRun;$out" harness.BusDifferentialCheck dispatch-checks-only
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($env:NEOFORGE_UNIVERSAL) {
+    & java -cp "$cpRun;$out" harness.NeoForgeRewriteCheck $env:NEOFORGE_UNIVERSAL
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}

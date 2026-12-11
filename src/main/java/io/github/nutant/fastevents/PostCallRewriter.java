@@ -14,33 +14,13 @@ public final class PostCallRewriter {
     public static final String EVENT_DESC = "Lnet/neoforged/bus/api/Event;";
     public static final String POST_DESC = "(" + EVENT_DESC + ")" + EVENT_DESC;
 
-    private static final String CONSUMER_DESC = "Ljava/util/function/Consumer;";
-    private static final String CLASS_DESC = "Ljava/lang/Class;";
-    private static final String PRIORITY_DESC = "Lnet/neoforged/bus/api/EventPriority;";
-    private static final String TARGET_DESC = "(Ljava/lang/Object;)V";
-
-    public static final String[] ADD_LISTENER_DESCS = {
-            "(" + CONSUMER_DESC + ")V",
-            "(" + CLASS_DESC + CONSUMER_DESC + ")V",
-            "(" + PRIORITY_DESC + CONSUMER_DESC + ")V",
-            "(" + PRIORITY_DESC + CLASS_DESC + CONSUMER_DESC + ")V",
-            "(" + PRIORITY_DESC + "Z" + CONSUMER_DESC + ")V",
-            "(" + PRIORITY_DESC + "Z" + CLASS_DESC + CONSUMER_DESC + ")V",
-            "(Z" + CONSUMER_DESC + ")V",
-            "(Z" + CLASS_DESC + CONSUMER_DESC + ")V",
-    };
-
     public static final String HELPER = "io/github/nutant/fastevents/FastDispatch";
     public static final String HOLDER_DESC = "L" + HELPER + "$Holder;";
 
     public static final String FIELD_PREFIX = "fastevents$h";
 
-    public static final boolean guardEnabled = !"false".equals(System.getProperty("fastevents.guard"));
-
     public int postSites;
     public int holders;
-    public int hookSites;
-    public int guardSites;
 
     public static boolean referencesBus(final ClassNode classNode) {
         for (final MethodNode method : classNode.methods) {
@@ -57,16 +37,14 @@ public final class PostCallRewriter {
     public int rewrite(final ClassNode classNode) {
         this.postSites = 0;
         this.holders = 0;
-        this.hookSites = 0;
-        this.guardSites = 0;
         for (final MethodNode method : classNode.methods) {
             if (method.instructions == null || method.instructions.size() == 0) {
                 continue;
             }
             rewriteMethod(classNode, method);
         }
-        initHolders(classNode);
-        return this.postSites + this.hookSites;
+        if (this.postSites > 0) initHolders(classNode);
+        return this.postSites;
     }
 
     private void rewriteMethod(final ClassNode classNode, final MethodNode method) {
@@ -82,7 +60,6 @@ public final class PostCallRewriter {
         }
 
         boolean addedHolder = false;
-        int site = 0;
         final AbstractInsnNode[] snapshot = method.instructions.toArray();
         for (int i = 0; i < snapshot.length; i++) {
             final AbstractInsnNode insn = snapshot[i];
@@ -99,25 +76,8 @@ public final class PostCallRewriter {
 
             if (!isForgeBus(receiver(frame, call.desc))) continue;
 
-            if (!"post".equals(call.name)) {
-                method.instructions.set(call, new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, call.name,
-                        "(" + BUS_DESC + call.desc.substring(1), false));
-                this.hookSites++;
-                continue;
-            }
-
-            final AbstractInsnNode bus = receiverInsn(call);
-            final TypeInsnNode newInsn = fixedNew(bus, call, frame.getStack(frame.getStackSize() - 1));
-            final AbstractInsnNode next = call.getNext();
-            final AbstractInsnNode pop = next != null && next.getOpcode() == Opcodes.POP ? next : null;
-
-            final String fieldName = holderName(method, site);
-            site++;
-            if (addHolderField(classNode, fieldName)) {
-                this.holders++;
-            }
-
-            final boolean guardable = newInsn != null && pop != null && guardEnabled && isGuardable(bus, newInsn, call);
+            final String fieldName = holderName(method, this.holders++);
+            addHolderField(classNode, fieldName);
 
             method.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETSTATIC, classNode.name, fieldName, HOLDER_DESC));
             final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "post",
@@ -126,10 +86,6 @@ public final class PostCallRewriter {
             this.postSites++;
             addedHolder = true;
 
-            if (guardable) {
-                insertGuard(method, classNode.name, fieldName, bus, replacement, pop, newInsn.desc);
-                this.guardSites++;
-            }
         }
 
         if (addedHolder) {
@@ -137,132 +93,10 @@ public final class PostCallRewriter {
         }
     }
 
-    private static void insertGuard(final MethodNode method, final String owner, final String fieldName,
-                                    final AbstractInsnNode bus, final AbstractInsnNode call,
-                                    final AbstractInsnNode pop, final String eventInternalName) {
-        final LabelNode skip = new LabelNode();
-        final InsnList guard = new InsnList();
-        guard.add(new FieldInsnNode(Opcodes.GETSTATIC, BUS_OWNER, BUS_FIELD, BUS_DESC));
-        guard.add(new LdcInsnNode(Type.getObjectType(eventInternalName)));
-        guard.add(new FieldInsnNode(Opcodes.GETSTATIC, owner, fieldName, HOLDER_DESC));
-        guard.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "hasListeners",
-                "(" + BUS_DESC + "Ljava/lang/Class;" + HOLDER_DESC + ")Z", false));
-        guard.add(new JumpInsnNode(Opcodes.IFEQ, skip));
-        guard.add(new FieldInsnNode(Opcodes.GETSTATIC, BUS_OWNER, BUS_FIELD, BUS_DESC));
-        method.instructions.insertBefore(bus, guard);
-        method.instructions.remove(bus);
-        method.instructions.insert(pop, skip);
-    }
-
-    private static TypeInsnNode fixedNew(final AbstractInsnNode bus, final AbstractInsnNode call,
-                                         final SourceValue value) {
-        if (value == null || value.insns.size() != 1) {
-            return null;
-        }
-        final AbstractInsnNode source = value.insns.iterator().next();
-        if (source.getOpcode() == Opcodes.NEW && source instanceof TypeInsnNode type) {
-            return type;
-        }
-        if (source.getOpcode() == Opcodes.DUP) {
-            final AbstractInsnNode previous = source.getPrevious();
-            return previous != null && previous.getOpcode() == Opcodes.NEW && previous instanceof TypeInsnNode type
-                    ? type : null;
-        }
-        if (source instanceof MethodInsnNode init && init.getOpcode() == Opcodes.INVOKESPECIAL
-                && "<init>".equals(init.name)) {
-            if (bus == null) {
-                return null;
-            }
-            for (AbstractInsnNode insn = bus.getNext(); insn != null && insn != call; insn = insn.getNext()) {
-                if (insn.getOpcode() == Opcodes.NEW && insn instanceof TypeInsnNode type
-                        && type.desc.equals(init.owner)) {
-                    return type;
-                }
-            }
-        }
-        return null;
-    }
-
     private static SourceValue receiver(final Frame<SourceValue> frame, final String desc) {
         final int arguments = Type.getArgumentTypes(desc).length;
         final int index = frame.getStackSize() - 1 - arguments;
         return index < 0 ? null : frame.getStack(index);
-    }
-
-    private static AbstractInsnNode receiverInsn(final AbstractInsnNode call) {
-        for (AbstractInsnNode insn = call.getPrevious(); insn != null; insn = insn.getPrevious()) {
-            if (insn.getOpcode() == Opcodes.GETSTATIC && insn instanceof FieldInsnNode field
-                    && BUS_OWNER.equals(field.owner) && BUS_FIELD.equals(field.name)) {
-                return insn;
-            }
-        }
-        return null;
-    }
-
-    private static boolean isGuardable(final AbstractInsnNode bus, final TypeInsnNode newInsn,
-                                       final AbstractInsnNode call) {
-        if (bus == null || newInsn == null) {
-            return false;
-        }
-        boolean sawNew = false;
-        boolean sawInit = false;
-        for (AbstractInsnNode insn = bus.getNext(); insn != null && insn != call; insn = insn.getNext()) {
-            if (insn instanceof LabelNode) {
-                return false;
-            }
-            final int opcode = insn.getOpcode();
-            if (opcode < 0) {
-                continue;
-            }
-            if (insn == newInsn) {
-                sawNew = true;
-                continue;
-            }
-            if (insn instanceof MethodInsnNode method) {
-                if (method.getOpcode() == Opcodes.INVOKESPECIAL && "<init>".equals(method.name) && !sawInit) {
-                    sawInit = true;
-                    continue;
-                }
-                return false;
-            }
-            if (!isPure(opcode)) {
-                return false;
-            }
-        }
-        return sawNew && sawInit;
-    }
-
-    private static boolean isPure(final int opcode) {
-        return switch (opcode) {
-            case Opcodes.NEW, Opcodes.DUP, Opcodes.DUP_X1, Opcodes.DUP2, Opcodes.SWAP,
-                 Opcodes.ALOAD, Opcodes.ILOAD, Opcodes.LLOAD, Opcodes.FLOAD, Opcodes.DLOAD,
-                 Opcodes.ACONST_NULL,
-                 Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1, Opcodes.ICONST_2,
-                 Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
-                 Opcodes.LCONST_0, Opcodes.LCONST_1,
-                 Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2,
-                 Opcodes.DCONST_0, Opcodes.DCONST_1,
-                 Opcodes.BIPUSH, Opcodes.SIPUSH, Opcodes.LDC,
-                 Opcodes.GETSTATIC, Opcodes.GETFIELD,
-                 Opcodes.ANEWARRAY, Opcodes.NEWARRAY, Opcodes.ARRAYLENGTH,
-                 Opcodes.AALOAD, Opcodes.BALOAD, Opcodes.CALOAD, Opcodes.SALOAD,
-                 Opcodes.IALOAD, Opcodes.LALOAD, Opcodes.FALOAD, Opcodes.DALOAD,
-                 Opcodes.CHECKCAST, Opcodes.INSTANCEOF,
-                 Opcodes.IADD, Opcodes.LADD, Opcodes.FADD, Opcodes.DADD,
-                 Opcodes.ISUB, Opcodes.LSUB, Opcodes.FSUB, Opcodes.DSUB,
-                 Opcodes.IMUL, Opcodes.LMUL, Opcodes.FMUL, Opcodes.DMUL,
-                 Opcodes.IDIV, Opcodes.LDIV, Opcodes.FDIV, Opcodes.DDIV,
-                 Opcodes.IREM, Opcodes.LREM, Opcodes.FREM, Opcodes.DREM,
-                 Opcodes.INEG, Opcodes.LNEG, Opcodes.FNEG, Opcodes.DNEG,
-                 Opcodes.ISHL, Opcodes.LSHL, Opcodes.ISHR, Opcodes.LSHR,
-                 Opcodes.IUSHR, Opcodes.LUSHR, Opcodes.IAND, Opcodes.LAND,
-                 Opcodes.IOR, Opcodes.LOR, Opcodes.IXOR, Opcodes.LXOR,
-                 Opcodes.I2L, Opcodes.I2F, Opcodes.I2D, Opcodes.L2I, Opcodes.L2F, Opcodes.L2D,
-                 Opcodes.F2I, Opcodes.F2L, Opcodes.F2D, Opcodes.D2I, Opcodes.D2L, Opcodes.D2F,
-                 Opcodes.I2B, Opcodes.I2C, Opcodes.I2S,
-                 Opcodes.LCMP, Opcodes.FCMPL, Opcodes.FCMPG, Opcodes.DCMPL, Opcodes.DCMPG -> true;
-            default -> false;
-        };
     }
 
     private static boolean mentionsTarget(final MethodNode method) {
@@ -276,21 +110,7 @@ public final class PostCallRewriter {
     }
 
     private static boolean isRewriteTarget(final MethodInsnNode call) {
-        return switch (call.name) {
-            case "post" -> POST_DESC.equals(call.desc);
-            case "addListener" -> matches(ADD_LISTENER_DESCS, call.desc);
-            case "register", "unregister" -> TARGET_DESC.equals(call.desc);
-            default -> false;
-        };
-    }
-
-    private static boolean matches(final String[] descs, final String desc) {
-        for (final String candidate : descs) {
-            if (candidate.equals(desc)) {
-                return true;
-            }
-        }
-        return false;
+        return "post".equals(call.name) && POST_DESC.equals(call.desc);
     }
 
     private static boolean isForgeBus(final SourceValue value) {
@@ -324,16 +144,10 @@ public final class PostCallRewriter {
         return builder.toString();
     }
 
-    private static boolean addHolderField(final ClassNode classNode, final String fieldName) {
-        for (final FieldNode field : classNode.fields) {
-            if (fieldName.equals(field.name)) {
-                return false;
-            }
-        }
+    private static void addHolderField(final ClassNode classNode, final String fieldName) {
         final boolean iface = (classNode.access & Opcodes.ACC_INTERFACE) != 0;
         classNode.fields.add(new FieldNode((iface ? Opcodes.ACC_PUBLIC : Opcodes.ACC_PRIVATE) | Opcodes.ACC_STATIC
                 | Opcodes.ACC_FINAL | Opcodes.ACC_SYNTHETIC, fieldName, HOLDER_DESC, null, null));
-        return true;
     }
 
     private void initHolders(final ClassNode classNode) {

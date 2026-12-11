@@ -2,94 +2,68 @@
 
 English | [中文](README.zh-CN.md)
 
-Speeds up `NeoForge.EVENT_BUS` for Minecraft 1.21.1 / NeoForge 21.1.x. Drop-in: no config, no other mods required.
+Fast-Events replaces `NeoForge.EVENT_BUS` with an independent `IEventBus` implementation for Minecraft 1.21.1. It caches event state at recognized posting sites and generates dispatch code for each event class's current listeners, reducing work on the posting path.
 
-Every listener invocation on the NeoForge bus goes through a generated, fully inlined dispatcher instead of a
-megamorphic loop, and event objects are not even constructed when nobody listens to that event class.
+Requires Java 21 and NeoForge 21.1.169 or later. Built against NeoForge 21.1.234.
 
-| 8 listeners | vanilla | this mod |
-|---|---|---|
-| `@SubscribeEvent` | 35.8 ns | **10.8 ns** |
-| `addListener(consumer)` | 19.4 ns | **6.9 ns** |
-| `new Event()` (escaped) | — | ~2.3 ns |
+## Installation and use
 
-Per post, on NeoForge 21.1.234 / `net.neoforged:bus` 8.0.5, Java 21. Consumers are called directly; `@SubscribeEvent`
-handlers keep the bus's generated handler, because naming another mod's listener class from this mod's generated
-class would not link across mod class loaders. Guarded call sites (`if (hasListeners(...))`, which skip building the
-event when nobody listens) cost about 0.6 ns extra; `-Dfastevents.guard=false` turns them into plain posts.
+Put the mod jar in `mods/`, or add it to the launcher's classpath. It works on both client and server. Existing mods keep using `NeoForge.EVENT_BUS` and the `IEventBus` API; no changes to event registration or posting code are needed.
 
 ## How it works
 
-`EventBus.post` walks an `EventListener[]` and calls `listeners[i].invoke(event)`. That one call site sees every
-listener class in the game, so the JIT cannot inline any of them. This mod generates one dispatcher class per
-event class, and unpacks the bus's listener wrappers (`ConsumerEventHandler`, `SubscribeEventListener`) so the
-generated code calls the consumer or handler directly and applies the cancellation filter inline.
+### Bus initialization and call-site caching
 
-Instead, each `post` call site caches a dispatcher generated for the listener array of that event class: every
-listener gets its own field and its own call instruction, so each call site has exactly one receiver type and is
-inlined all the way down into the listener body.
+During class loading, Fast-Events changes the builder call that initializes `NeoForge.EVENT_BUS` to use `FastEventBus.build`. The replacement preserves the original builder configuration.
 
-The 8.x bus stores `ConsumerEventHandler` for consumer registrations and `SubscribeEventListener` around
-`@SubscribeEvent` handlers, so the generator unpacks them: a consumer becomes a `Consumer` field called with
-`accept(event)`, its cancellation filter becomes an inline `predicate.test(event)`, and a `@SubscribeEvent` handler is
-pulled out of its wrapper and invoked directly with the cancellation check inlined in front of it:
+Recognized `NeoForge.EVENT_BUS.post(event)` calls receive a static `Holder` field. The holder caches stable `EventState` references by runtime event class, including multiple event classes posted from the same site. Up to four bindings use a short chain with no Map lookup. More polymorphic sites switch to a hash table. Cold resolution looks up or creates the state in the bus.
 
-```java
-public final class Gen0 implements Dispatcher {
-    private final Consumer f0;                   // one field per listener, typed as the unwrapped target
-    ...
-    @Override
-    public void dispatch(Event event) {
-        try { f0.accept(event); } catch (Throwable t) { throw new Failure(t, 0); }
-        ...                                      // one block per listener, in order
-    }
-}
+Ordinary `bus.post(event)` looks up the event class in a Map, then uses the same state and generated dispatcher.
+
+### Listener dispatch
+
+Each state holds a `volatile` reference to an immutable snapshot containing the listener array, phase arrays and dispatcher. Posting reads that reference into a local variable. If it is missing, the bus builds a new snapshot under the same lock used for registration changes; listener execution runs outside the lock. An in-flight post keeps its snapshot, including the listener array and index used for exception reporting.
+
+The native listener loop sends every listener through the same `invoke` instruction. Generated dispatchers instead give each listener its own field and call instruction, giving the JIT more opportunities to specialize and inline calls. `ConsumerEventHandler` is unpacked into the consumer and its optional predicate; `SubscribeEventListener` is unpacked into its handler with cancellation filtering emitted before the call. Unknown wrappers, or wrappers that cannot be unpacked, keep their original `invoke` call.
+
+A dispatcher is shared by posts using the same state snapshot, rather than generated separately for every posting site. If generation fails, the snapshot caches a listener loop before any listener executes.
+
+### Registration and invalidation
+
+Registration records link each target back to its event state, priority and listener. Unregistering a target uses those records to remove its listeners directly. Each priority uses an insertion-ordered collection backed by a JDK `LinkedHashMap`, with expected O(1) listener removal. The maps use ordinary `equals`/`hashCode` semantics. Repeated registrations of the same consumer retain separate wrappers.
+
+Event states track their concrete parent/child dependencies. A listener change clears snapshots only for the affected state and its dependent descendants; batch unregistration visits each affected dependency once. Holders keep their stable state references. There is no global Holder scan or listener-array comparison on every post.
+
+## Semantics and compatibility
+
+The bus implements the `IEventBus` registration overloads and lifecycle methods, retaining priority and insertion order, supported event inheritance, cancellation and predicate filtering, shutdown/start behavior, and exception-handler reporting. Phase-specific posting retains its permission check and phase listener arrays, and currently dispatches through a loop.
+
+Registration validates event classes and listener methods. Dispatch-time type checking is disabled, including when `checkTypesOnDispatch()` or `eventbus.checkTypesOnDispatch` is set.
+
+Compatibility is through `IEventBus`; mods that cast `NeoForge.EVENT_BUS` to the concrete `EventBus` class or depend on its internals may need adaptation. The replacement applies to `NeoForge.EVENT_BUS`.
+
+## Configuration
+
+No configuration is required. Optional JVM properties:
+
+| Property | Effect |
+|---|---|
+| `-Dfastevents.exclude=a.b,c.d` | Skip transformation for class names beginning with these package prefixes. |
+| `-Dfastevents.steps=64` | Maximum listener steps per generated method before splitting into helper methods; default 64. Use a positive integer. |
+| `-Dfastevents.dump=true` | Attempt to write generated dispatcher class files to the working directory for inspection. |
+
+## Building
+
+Use JDK 21:
+
+```sh
+./gradlew build
 ```
 
-Registrations are left to the bus; the rewritten `addListener` / `register` / `unregister` call sites only drop the
-cached dispatchers, so a listener added after a class was first dispatched still takes effect.
+The jar is written to `build/libs/`. For offline checks, prepare the local dependency jars listed in `tools/check.sh`, including `net.neoforged:bus:8.0.5`, and run:
 
-## Install
+```sh
+FE_DEPS=/path/to/dependency-jars sh tools/check.sh
+```
 
-Pick one:
-
-1. **`mods/`** — drop the jar next to your other mods.
-2. **Launch classpath** — put it on the launcher classpath instead.
-
-## Config
-
-Optional system properties:
-
-| property | effect |
-|---|---|
-| `-Dfastevents.guard=false` | disable the "skip `new Event()` when nobody listens" shortcut |
-| `-Dfastevents.audit=true` | verify the cached listener array on every post and log late registrations |
-| `-Dfastevents.exclude=a.b,c.d` | do not touch classes under these packages (diagnostic escape hatch) |
-
-## What it covers
-
-* `post(Event)` on `NeoForge.EVENT_BUS`
-* `addListener(...)` (all overloads), `register(Object)` and `unregister(Object)` — rewritten only for cache
-  invalidation, behaviour is unchanged
-* a call site that posts several event classes keeps a cache entry per class
-
-`post` is only taken over when the bus is `NeoForge.EVENT_BUS`. Not covered: `post(EventPriority, Event)`, and
-`post` call sites where the bus reference cannot be determined at load time — those keep the vanilla path.
-
-## Compatibility
-
-* Minecraft 1.21.1, NeoForge 21.1.x — tested with `net.neoforged:bus` 8.0.5.
-* Client and server.
-* Only replaces call sites; no mixins, no changes to NeoForge or the event bus.
-
-## Versions
-
-One branch per Minecraft version; the code is the same, only the bus and loader it targets differ.
-
-| Minecraft | Loader | Branch |
-|---|---|---|
-| 1.21.1 | NeoForge 21.1.x | `1.21` |
-| 1.20.1 | Forge 47.x | `1.20` |
-| 1.19.2 | Forge 43.x | `1.19` |
-| 1.18.2 | Forge 40.x | `1.18` |
-| 1.16.5 | Forge 36.x | `1.16` |
+Set `NEOFORGE_UNIVERSAL` to a local NeoForge universal jar to include the real initialization-bytecode check. On Windows, `tools/build.ps1` uses dependencies from the local Gradle cache and is also available through `gradlew.bat harness`.

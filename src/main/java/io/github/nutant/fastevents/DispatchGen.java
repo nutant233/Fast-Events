@@ -114,7 +114,7 @@ final class DispatchGen implements Opcodes {
                 arguments[slot++] = step.target;
             }
             return (Dispatcher) constructor.newInstance(new Object[]{arguments});
-        } catch (final Throwable throwable) {
+        } catch (final ReflectiveOperationException throwable) {
             throw new IllegalStateException("[FastEvents] dispatcher generation failed", throwable);
         }
     }
@@ -132,27 +132,29 @@ final class DispatchGen implements Opcodes {
                 final Object predicate = listener instanceof ConsumerEventHandler.WithPredicate
                         ? read(PREDICATE_FIELD, listener)
                         : null;
+                if (listener instanceof ConsumerEventHandler.WithPredicate && predicate == null) {
+                    return new Step(listener, null, false, true);
+                }
                 return new Step(consumer, predicate, true, true);
             }
         }
         if (listener instanceof SubscribeEventListener) {
             final EventListener target = ((SubscribeEventListener) listener).getWithoutCheck();
-            if (target != null) {
-                return new Step(target, null, false, receiveCanceled((SubscribeEventListener) listener));
+            final Boolean receiveCanceled = receiveCanceled((SubscribeEventListener) listener);
+            if (target != null && receiveCanceled != null) {
+                return new Step(target, null, false, receiveCanceled);
             }
         }
         return new Step(listener, null, false, true);
     }
 
-    private static boolean receiveCanceled(final SubscribeEventListener listener) {
+    private static Boolean receiveCanceled(final SubscribeEventListener listener) {
         final Object annotation = read(SUB_INFO_FIELD, listener);
-        if (annotation == null) {
-            return true;
-        }
+        if (annotation == null) return null;
         try {
-            return (boolean) annotation.getClass().getMethod("receiveCanceled").invoke(annotation);
+            return ((net.neoforged.bus.api.SubscribeEvent) annotation).receiveCanceled();
         } catch (final Throwable failed) {
-            return true;
+            return null;
         }
     }
 
@@ -302,20 +304,8 @@ final class DispatchGen implements Opcodes {
         }
         try {
             return MethodHandles.lookup().defineHiddenClass(bytes, true).lookupClass();
-        } catch (final Throwable hidden) {
-            return LOADER.define(name, bytes);
-        }
-    }
-
-    private static final Loader LOADER = new Loader();
-
-    private static final class Loader extends ClassLoader {
-        Loader() {
-            super(DispatchGen.class.getClassLoader());
-        }
-
-        Class<?> define(final String name, final byte[] bytes) {
-            return defineClass(name, bytes, 0, bytes.length);
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException("Cannot define dispatcher", failure);
         }
     }
 }

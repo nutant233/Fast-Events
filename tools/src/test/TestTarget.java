@@ -4,7 +4,7 @@ import net.neoforged.bus.api.Event;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.NeoForge;
 
-/** Sample bytecode for the rewriter: discarded result, used result, unknown bus, guard site and hooks. */
+/** Sample bytecode for the rewriter: discarded result, used result, unknown bus, empty-listener post and native registration. */
 public final class TestTarget {
 
     private TestTarget() {

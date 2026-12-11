@@ -62,10 +62,11 @@ public final class FastEventsPlugin implements ILaunchPluginService {
 
     @Override
     public int processClassWithFlags(final Phase phase, final ClassNode classNode, final Type classType, final String reason) {
+        if (NeoForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
         if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
         if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        return rewriter.guardSites > 0 ? ComputeFlags.COMPUTE_FRAMES : ComputeFlags.COMPUTE_MAXS;
+        return ComputeFlags.COMPUTE_MAXS;
     }
 }

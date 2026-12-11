@@ -34,11 +34,8 @@ public final class Harness {
         final ClassNode before = parse(original);
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(before);
-        check(changed == 5, "应改写 4 个 post + 1 个 NeoForge 注册钩子，实际 " + changed);
+        check(changed == 4, "应只改写 4 个 post，实际 " + changed);
         check(rewriter.postSites == 4, "post 调用点应为 4，实际 " + rewriter.postSites);
-        check(rewriter.hookSites == 1, "NeoForge 注册/注销钩子应为 1，实际 " + rewriter.hookSites);
-        final int expectedGuards = PostCallRewriter.guardEnabled ? 2 : 0;
-        check(rewriter.guardSites == expectedGuards, "guard 调用点数应为 " + expectedGuards + "，实际 " + rewriter.guardSites);
         check(holderFields(before) == 4, "应注入 4 个 Holder 字段，实际 " + holderFields(before));
         check(count(before, "holder", PostCallRewriter.HELPER) == 4, "clinit 应初始化 4 个 Holder");
 
@@ -48,13 +45,13 @@ public final class Harness {
                 "总线未知的 post 应保持原生 1 次，实际 " + count(after, "post", "net/neoforged/bus/api/IEventBus"));
         check(count(after, "post", PostCallRewriter.HELPER) == 4, "NeoForge 总线上的 post 应为 4，实际 "
                 + count(after, "post", PostCallRewriter.HELPER));
-        check(count(after, "addListener", PostCallRewriter.HELPER) == 1, "addListener 应被改写 1 次");
+        check(count(after, "addListener", PostCallRewriter.HELPER) == 0 && count(after, "addListener", PostCallRewriter.EVENTBUS) == 1, "addListener 应保留原生调用");
         check(count(after, "register", PostCallRewriter.HELPER) == 0 && count(after, "register", PostCallRewriter.EVENTBUS) == 1, "其他 bus register 保持原生");
         check(count(after, "unregister", PostCallRewriter.HELPER) == 0 && count(after, "unregister", PostCallRewriter.EVENTBUS) == 1, "其他 bus unregister 保持原生");
 
         final ClassNode twice = parse(transformed);
         check(new PostCallRewriter().rewrite(twice) == 0, "第二次改写不应再改动");
-        check(count(twice, "holder", PostCallRewriter.HELPER) == 8, "第二次改写应重放 clinit 初始化，实际 "
+        check(count(twice, "holder", PostCallRewriter.HELPER) == 4, "第二次改写应保持 clinit 初始化不变，实际 "
                 + count(twice, "holder", PostCallRewriter.HELPER));
 
         final Class<?> target = define("test.TestTarget", transformed);
@@ -89,11 +86,10 @@ public final class Harness {
         addBar.invoke(null, (Consumer<Event>) e -> bar.consumerHits++);
         final Class<?> barEvent = Class.forName("test.TestTarget$BarEvent", true, target.getClassLoader());
         bus.post((Event) barEvent.getConstructor().newInstance());
-        check(bar.consumerHits == 1, "改写后的 addListener 注册的监听器应被调用，实际 " + bar.consumerHits);
+        check(bar.consumerHits == 1, "原生 addListener 注册的监听器应被调用，实际 " + bar.consumerHits);
 
         final OrderSubscriber order = new OrderSubscriber();
         bus.register(order);
-        FastDispatch.invalidate();
         final Class<?> orderEvent = Class.forName("harness.Harness$OrderEvent", true, Harness.class.getClassLoader());
         FastDispatch.post(bus, (Event) orderEvent.getConstructor().newInstance(), FastDispatch.holder());
         check(order.order.equals(List.of("highest", "normal", "lowest")),
@@ -101,7 +97,6 @@ public final class Harness {
 
         final CancelSubscriber cancel = new CancelSubscriber();
         bus.register(cancel);
-        FastDispatch.invalidate();
         final Class<?> cancelEvent = Class.forName("harness.Harness$CancelEvent", true, Harness.class.getClassLoader());
         FastDispatch.post(bus, (Event) cancelEvent.getConstructor().newInstance(), FastDispatch.holder());
         check(cancel.canceller == 1, "取消者的监听器应被调用，实际 " + cancel.canceller);
@@ -121,9 +116,10 @@ public final class Harness {
 
         final CrossSubscriber cross = new CrossSubscriber();
         bus.register(cross);
-        FastDispatch.invalidate();
         final FastDispatch.Holder crossHolder = FastDispatch.holder();
-        check(FastDispatch.hasListeners(bus, OrderEvent.class, crossHolder), "guard 应报告 OrderEvent 有监听器");
+        FastDispatch.post(bus, new OrderEvent(), crossHolder);
+        check(cross.hits == 1, "预热 Holder 应分发 OrderEvent");
+        cross.hits = 0;
         boolean crossSafe = true;
         String crossError = "";
         try {
@@ -135,42 +131,27 @@ public final class Harness {
         check(crossSafe, "Holder 绑定的是另一个事件类时不应抛错，实际 " + crossError);
         check(cross.hits == 0, "Holder 绑定的是另一个事件类时不应调用原监听器，实际 " + cross.hits);
 
-        check(FastDispatch.hasListeners(bus, MixedFirst.class, null), "Holder 为 null 时 guard 应保守返回 true");
-        boolean nullSafe = true;
-        try {
-            FastDispatch.post(bus, new MixedFirst(), null);
-        } catch (final Throwable throwable) {
-            nullSafe = false;
-        }
-        check(nullSafe, "Holder 为 null 时应退回原生 post");
-        FastDispatch.invalidate();
-
         final Method postUnlistened = target.getMethod("postUnlistened");
         test.Counters.constructions = 0;
         postUnlistened.invoke(null);
         postUnlistened.invoke(null);
-        if (PostCallRewriter.guardEnabled) {
-            check(test.Counters.constructions == 0, "没有监听器时不应构造事件，实际 " + test.Counters.constructions);
-        } else {
-            check(test.Counters.constructions == 2, "关闭 guard 后每次都应构造，实际 " + test.Counters.constructions);
-        }
+        check(test.Counters.constructions == 2, "没有监听器时每次仍应构造事件，实际 " + test.Counters.constructions);
         @SuppressWarnings("unchecked")
         final Class<? extends Event> unlistened =
                 (Class<? extends Event>) Class.forName("test.TestTarget$UnlistenedEvent", true,
                         target.getClassLoader());
         bus.addListener(EventPriority.NORMAL, false, unlistened, e -> {
         });
-        FastDispatch.invalidate();
         test.Counters.constructions = 0;
         postUnlistened.invoke(null);
         check(test.Counters.constructions == 1, "有监听器时应正常构造，实际 " + test.Counters.constructions);
 
         final int[] lateHits = {0};
         FastDispatch.post(bus, new MixedSecond(), FastDispatch.holder());
-        FastDispatch.addListener(bus, EventPriority.NORMAL, false, MixedSecond.class,
+        bus.addListener(EventPriority.NORMAL, false, MixedSecond.class,
                 (MixedSecond e) -> lateHits[0]++);
         FastDispatch.post(bus, new MixedSecond(), FastDispatch.holder());
-        check(lateHits[0] == 1, "通过改写钩子注册后应立刻生效，实际 " + lateHits[0]);
+        check(lateHits[0] == 1, "通过原生 API 注册后应立刻生效，实际 " + lateHits[0]);
 
         System.out.println(failures == 0 ? "ALL CHECKS PASSED" : "FAILURES: " + failures);
         if (failures != 0) {

@@ -36,7 +36,7 @@ public final class RaceCheck {
 
         // one listener per class, asserting it only ever sees its own event class
         for (final Class<? extends Event> type : types) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, type, event -> {
+            bus.addListener(EventPriority.NORMAL, false, type, event -> {
                 if (event.getClass() != type) {
                     FAILURES.add(new IllegalStateException("listener for " + type.getSimpleName()
                             + " received " + event.getClass().getSimpleName()));
@@ -69,7 +69,9 @@ public final class RaceCheck {
         final Thread registrar = new Thread(() -> {
             while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                 try {
-                    FastDispatch.invalidate();
+                    java.util.function.Consumer<RaceEvent0> listener = e -> {};
+                    bus.addListener(RaceEvent0.class, listener);
+                    bus.unregister(listener);
                 } catch (final Throwable throwable) {
                     FAILURES.add(throwable);
                     return;
