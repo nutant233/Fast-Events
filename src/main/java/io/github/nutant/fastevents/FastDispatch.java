@@ -1,6 +1,5 @@
 package io.github.nutant.fastevents;
 
-import java.util.concurrent.ConcurrentHashMap;
 import net.neoforged.bus.api.Event;
 import net.neoforged.bus.api.IEventBus;
 
@@ -15,57 +14,53 @@ public final class FastDispatch {
         return fast.dispatch(event, holder.state(fast, event.getClass()));
     }
 
+    public static <T extends Event> T postFixed(IEventBus bus, T event, Holder holder) {
+        FastEventBus fast = (FastEventBus) bus;
+        if (fast.shutdown) return event;
+        FastEventBus.EventState state = (FastEventBus.EventState) holder.cache;
+        if (state == null) holder.cache = state = fast.state(event.getClass());
+        return fast.dispatch(event, state);
+    }
+
     public static final class Holder {
-        private static final int CHAIN_LIMIT = 4;
+        private static final int INLINE_LIMIT = 4;
+        private static final Object MANY = new Object();
         private volatile Object cache;
 
         FastEventBus.EventState state(FastEventBus bus, Class<?> type) {
             Object current = cache;
-            if (current instanceof StateTable table) {
-                FastEventBus.EventState found = table.get(type);
-                if (found != null) return found;
-            } else {
-                for (Binding entry = (Binding) current; entry != null; entry = entry.next) {
-                    if (entry.state.type == type) return entry.state;
+            if (current instanceof FastEventBus.EventState single) {
+                if (single.type == type) return single;
+            } else if (current == MANY) {
+                return bus.state(type);
+            } else if (current != null) {
+                for (var state : (FastEventBus.EventState[]) current) {
+                    if (state.type == type) return state;
                 }
             }
-            return bind(bus, type);
-        }
-
-        private FastEventBus.EventState bind(FastEventBus bus, Class<?> type) {
-            // Do not nest the Holder lock around bus state creation.
             FastEventBus.EventState state = bus.state(type);
-            synchronized (this) {
-                Object current = cache;
-                FastEventBus.EventState found = lookup(current, type);
-                if (found != null) return found;
-                if (current instanceof StateTable table) {
-                    table.put(type, state);
-                } else {
-                    Binding head = (Binding) current;
-                    int size = 0;
-                    for (Binding entry = head; entry != null; entry = entry.next) size++;
-                    if (size < CHAIN_LIMIT) {
-                        cache = new Binding(state, head);
-                    } else {
-                        StateTable table = new StateTable();
-                        for (Binding entry = head; entry != null; entry = entry.next) table.put(entry.state.type, entry.state);
-                        table.put(type, state);
-                        cache = table;
-                    }
-                }
-                return state;
-            }
+            bind(state);
+            return state;
         }
 
-        private static FastEventBus.EventState lookup(Object cache, Class<?> type) {
-            if (cache instanceof StateTable table) return table.get(type);
-            for (Binding entry = (Binding) cache; entry != null; entry = entry.next) {
-                if (entry.state.type == type) return entry.state;
+        private synchronized void bind(FastEventBus.EventState state) {
+            Object current = cache;
+            if (current == MANY || current == state) return;
+            if (current == null) {
+                cache = state;
+            } else if (current instanceof FastEventBus.EventState first) {
+                cache = new FastEventBus.EventState[]{first, state};
+            } else {
+                var entries = (FastEventBus.EventState[]) current;
+                for (var entry : entries) if (entry == state) return;
+                if (entries.length == INLINE_LIMIT) {
+                    cache = MANY;
+                    return;
+                }
+                var expanded = java.util.Arrays.copyOf(entries, entries.length + 1);
+                expanded[entries.length] = state;
+                cache = expanded;
             }
-            return null;
         }
     }
-    private static final class StateTable extends ConcurrentHashMap<Class<?>, FastEventBus.EventState> {}
-    private record Binding(FastEventBus.EventState state, Binding next) {}
 }

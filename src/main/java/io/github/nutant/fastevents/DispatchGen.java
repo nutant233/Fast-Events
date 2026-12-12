@@ -1,6 +1,5 @@
 package io.github.nutant.fastevents;
 
-import net.neoforged.bus.ConsumerEventHandler;
 import net.neoforged.bus.SubscribeEventListener;
 import net.neoforged.bus.api.Event;
 import net.neoforged.bus.api.EventListener;
@@ -32,43 +31,35 @@ final class DispatchGen implements Opcodes {
     private static final String CANCELLABLE = "net/neoforged/bus/api/ICancellableEvent";
     private static final String CONSUMER = "java/util/function/Consumer";
     private static final String CONSUMER_DESC = "L" + CONSUMER + ";";
-    private static final String PREDICATE = "java/util/function/Predicate";
-    private static final String PREDICATE_DESC = "L" + PREDICATE + ";";
     private static final String OBJECT_DESC = "Ljava/lang/Object;";
 
     private static final AtomicInteger ID = new AtomicInteger();
 
-    private static final int STEPS_PER_METHOD = Integer.getInteger("fastevents.steps", 64);
+    private static final int STEPS_PER_METHOD = 64;
 
     private static final boolean DUMP = Boolean.getBoolean("fastevents.dump");
 
-    private static final Field CONSUMER_FIELD = field(ConsumerEventHandler.class, "consumer");
-    private static final Field PREDICATE_FIELD = field(ConsumerEventHandler.WithPredicate.class, "predicate");
     private static final Field SUB_INFO_FIELD = field(SubscribeEventListener.class, "subInfo");
 
     private DispatchGen() {
     }
 
-    static Dispatcher create(final Class<?> eventType, final EventListener[] listeners) {
+    static Dispatcher create(final EventListener[] listeners, boolean cancellable) {
         if (listeners.length == 0) {
             return Dispatcher.EMPTY;
         }
 
         final List<Step> steps = new ArrayList<>(listeners.length);
         for (final EventListener listener : listeners) {
-            steps.add(classify(listener));
+            steps.add(classify(listener, cancellable));
         }
 
         final String name = "io/github/nutant/fastevents/Gen" + ID.getAndIncrement();
         final ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
         cw.visit(V17, ACC_PUBLIC | ACC_FINAL | ACC_SUPER, name, null, "java/lang/Object", new String[]{DISPATCHER});
 
-        // fields: f<i> = consumer or the unwrapped listener, g<i> = the bus's filter predicate
         for (int i = 0; i < steps.size(); i++) {
             final Step step = steps.get(i);
-            if (step.filter != null) {
-                cw.visitField(ACC_PRIVATE | ACC_FINAL, "g" + i, PREDICATE_DESC, null, null).visitEnd();
-            }
             cw.visitField(ACC_PRIVATE | ACC_FINAL, "f" + i, step.targetDesc, null, null).visitEnd();
         }
 
@@ -76,20 +67,11 @@ final class DispatchGen implements Opcodes {
         ctor.visitCode();
         ctor.visitVarInsn(ALOAD, 0);
         ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-        int slot = 0;
         for (int i = 0; i < steps.size(); i++) {
             final Step step = steps.get(i);
-            if (step.filter != null) {
-                ctor.visitVarInsn(ALOAD, 0);
-                ctor.visitVarInsn(ALOAD, 1);
-                pushInt(ctor, slot++);
-                ctor.visitInsn(AALOAD);
-                ctor.visitTypeInsn(CHECKCAST, PREDICATE);
-                ctor.visitFieldInsn(PUTFIELD, name, "g" + i, PREDICATE_DESC);
-            }
             ctor.visitVarInsn(ALOAD, 0);
             ctor.visitVarInsn(ALOAD, 1);
-            pushInt(ctor, slot++);
+            pushInt(ctor, i);
             ctor.visitInsn(AALOAD);
             ctor.visitTypeInsn(CHECKCAST, step.targetInternal);
             ctor.visitFieldInsn(PUTFIELD, name, "f" + i, step.targetDesc);
@@ -105,12 +87,9 @@ final class DispatchGen implements Opcodes {
             final Class<?> cls = define(name.replace('/', '.'), cw.toByteArray());
             final Constructor<?> constructor = cls.getDeclaredConstructors()[0];
             constructor.setAccessible(true);
-            final Object[] arguments = new Object[slot];
-            slot = 0;
+            final Object[] arguments = new Object[steps.size()];
+            int slot = 0;
             for (final Step step : steps) {
-                if (step.filter != null) {
-                    arguments[slot++] = step.filter;
-                }
                 arguments[slot++] = step.target;
             }
             return (Dispatcher) constructor.newInstance(new Object[]{arguments});
@@ -119,33 +98,18 @@ final class DispatchGen implements Opcodes {
         }
     }
 
-    /**
-     * Unpacks what the bus stored for one listener. Consumers live in {@code ConsumerEventHandler} (plus a
-     * filter predicate when the registration asked not to receive cancelled events), {@code @SubscribeEvent}
-     * methods in {@code SubscribeEventListener} around the generated handler. Anything unknown keeps the plain
-     * {@code invoke} call.
-     */
-    private static Step classify(final EventListener listener) {
-        if (listener instanceof ConsumerEventHandler) {
-            final Object consumer = read(CONSUMER_FIELD, listener);
-            if (consumer != null) {
-                final Object predicate = listener instanceof ConsumerEventHandler.WithPredicate
-                        ? read(PREDICATE_FIELD, listener)
-                        : null;
-                if (listener instanceof ConsumerEventHandler.WithPredicate && predicate == null) {
-                    return new Step(listener, null, false, true);
-                }
-                return new Step(consumer, predicate, true, true);
-            }
+    private static Step classify(final EventListener listener, boolean cancellable) {
+        if (listener instanceof FastEventBus.ConsumerListener c) {
+            return new Step(c.consumer, true, !cancellable || c.receiveCanceled);
         }
         if (listener instanceof SubscribeEventListener) {
             final EventListener target = ((SubscribeEventListener) listener).getWithoutCheck();
             final Boolean receiveCanceled = receiveCanceled((SubscribeEventListener) listener);
             if (target != null && receiveCanceled != null) {
-                return new Step(target, null, false, receiveCanceled);
+                return new Step(target, false, receiveCanceled);
             }
         }
-        return new Step(listener, null, false, true);
+        return new Step(listener, false, true);
     }
 
     private static Boolean receiveCanceled(final SubscribeEventListener listener) {
@@ -153,7 +117,7 @@ final class DispatchGen implements Opcodes {
         if (annotation == null) return null;
         try {
             return ((net.neoforged.bus.api.SubscribeEvent) annotation).receiveCanceled();
-        } catch (final Throwable failed) {
+        } catch (final ClassCastException | java.lang.annotation.IncompleteAnnotationException failed) {
             return null;
         }
     }
@@ -163,7 +127,7 @@ final class DispatchGen implements Opcodes {
             final Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
             return field;
-        } catch (final Throwable failed) {
+        } catch (final NoSuchFieldException | SecurityException | java.lang.reflect.InaccessibleObjectException failed) {
             return null;
         }
     }
@@ -174,7 +138,7 @@ final class DispatchGen implements Opcodes {
         }
         try {
             return field.get(owner);
-        } catch (final Throwable failed) {
+        } catch (final IllegalAccessException failed) {
             return null;
         }
     }
@@ -182,15 +146,13 @@ final class DispatchGen implements Opcodes {
     /** One listener call the generated dispatcher performs. */
     private static final class Step {
         final Object target;
-        final Object filter;
         final boolean consumer;
         final boolean receiveCanceled;
         final String targetInternal;
         final String targetDesc;
 
-        Step(final Object target, final Object filter, final boolean consumer, final boolean receiveCanceled) {
+        Step(final Object target, final boolean consumer, final boolean receiveCanceled) {
             this.target = target;
-            this.filter = filter;
             this.consumer = consumer;
             this.receiveCanceled = receiveCanceled;
             this.targetInternal = consumer ? CONSUMER : LISTENER;
@@ -256,14 +218,7 @@ final class DispatchGen implements Opcodes {
             mv.visitTryCatchBlock(start, end, handler, "java/lang/Throwable");
 
             mv.visitLabel(start);
-            if (step.filter != null) {
-                mv.visitVarInsn(ALOAD, 0);
-                mv.visitFieldInsn(GETFIELD, name, "g" + index, PREDICATE_DESC);
-                mv.visitVarInsn(ALOAD, 1);
-                mv.visitMethodInsn(INVOKEINTERFACE, PREDICATE, "test", "(" + OBJECT_DESC + ")Z", true);
-                mv.visitJumpInsn(IFEQ, next);
-            }
-            if (!step.consumer && !step.receiveCanceled) {
+            if (!step.receiveCanceled) {
                 // the bus would have cast to ICancellableEvent here too, and only cancellable events can be
                 // registered with receiveCanceled = false
                 mv.visitVarInsn(ALOAD, 1);
@@ -299,7 +254,7 @@ final class DispatchGen implements Opcodes {
         if (DUMP) {
             try (java.io.OutputStream out = new java.io.FileOutputStream(name + ".class")) {
                 out.write(bytes);
-            } catch (final Throwable ignored) {
+            } catch (final java.io.IOException | SecurityException ignored) {
             }
         }
         try {

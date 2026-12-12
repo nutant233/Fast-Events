@@ -16,7 +16,7 @@ Fast-Events 为 Minecraft 1.21.1 提供独立的 `IEventBus` 实现，替换 `Ne
 
 Fast-Events 在类加载时，将初始化 `NeoForge.EVENT_BUS` 的 builder 调用改为 `FastEventBus.build`。替换保留原 builder 配置。
 
-能够识别的 `NeoForge.EVENT_BUS.post(event)` 调用点会增加一个静态 `Holder` 字段。Holder 按事件的运行时类型缓存稳定的 `EventState` 引用，同一调用点发布多种事件时可以缓存多份。四项以内的绑定使用短链缓存，命中时无需查 Map；类型更多时转为哈希表。首次解析仍需到总线中查找或创建状态。
+对于 `NeoForge.EVENT_BUS.post(new SomeEvent(...))`，调用点的静态 `Holder` 直接缓存事件状态，命中后无需判断事件类型或查 Map。动态调用点只有一种类型时直接缓存状态，两到四种类型使用小数组，从第五种类型开始复用总线的 Map。
 
 普通 `bus.post(event)` 按事件类型查 Map，之后使用相同的状态和生成分发器。
 
@@ -24,9 +24,9 @@ Fast-Events 在类加载时，将初始化 `NeoForge.EVENT_BUS` 的 builder 调�
 
 每个状态通过一个 `volatile` 引用持有不可变快照，快照包含监听器数组、分阶段数组和分发器。发布时先将引用读入局部变量；快照为空时，在与注册变更共用的锁内构建，实际执行监听器则在锁外进行。已经开始的发布持有自己的快照，异常报告使用的监听器数组和索引也来自该快照。
 
-原生监听器循环让所有监听器经过同一条 `invoke` 指令。生成的分发器为每个监听器分别保留字段和调用指令，让 JIT 有更多机会对调用进行特化和内联。`ConsumerEventHandler` 会被拆为 consumer 及可选的 predicate；`SubscribeEventListener` 则取出内部 handler，并在调用前生成所需的取消过滤。未知或无法解包的包装器保留原来的 `invoke` 调用。
+同一份非空监听器快照在第 100 次普通发布时生成分发器。每个监听器都有独立的调用指令，便于 JIT 内联。分发器直接调用 Consumer，并在需要时于每次回调前检查取消状态。
 
-同一状态快照上的发布共用分发器，不会为每个调用点单独生成一份。若生成失败，快照会在任何监听器执行前缓存循环分发实现。
+同一事件类型的生成分发器在 60 秒内失效三次后，该类型在本次运行中固定使用循环分发。生成日志会显示总线当前生效和累计生成的分发器数量。
 
 ### 注册与缓存失效
 
@@ -49,7 +49,6 @@ Fast-Events 在类加载时，将初始化 `NeoForge.EVENT_BUS` 的 builder 调�
 | 属性 | 作用 |
 |---|---|
 | `-Dfastevents.exclude=a.b,c.d` | 跳过类名以这些包名前缀开头的类。 |
-| `-Dfastevents.steps=64` | 每个生成方法容纳的监听器步骤上限，超出后拆为辅助方法；默认 64，应使用正整数。 |
 | `-Dfastevents.dump=true` | 尝试将生成的分发器 class 文件写到工作目录，供检查使用。 |
 
 ## 构建

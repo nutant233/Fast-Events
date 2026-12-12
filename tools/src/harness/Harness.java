@@ -43,8 +43,8 @@ public final class Harness {
         final ClassNode after = parse(transformed);
         check(count(after, "post", "net/neoforged/bus/api/IEventBus") == 1,
                 "总线未知的 post 应保持原生 1 次，实际 " + count(after, "post", "net/neoforged/bus/api/IEventBus"));
-        check(count(after, "post", PostCallRewriter.HELPER) == 4, "NeoForge 总线上的 post 应为 4，实际 "
-                + count(after, "post", PostCallRewriter.HELPER));
+        check(count(after, "postFixed", PostCallRewriter.HELPER) == 3, "direct constructors use fixed post");
+        check(count(after, "post", PostCallRewriter.HELPER) == 1, "variable event uses dynamic post");
         check(count(after, "addListener", PostCallRewriter.HELPER) == 0 && count(after, "addListener", PostCallRewriter.EVENTBUS) == 1, "addListener 应保留原生调用");
         check(count(after, "register", PostCallRewriter.HELPER) == 0 && count(after, "register", PostCallRewriter.EVENTBUS) == 1, "其他 bus register 保持原生");
         check(count(after, "unregister", PostCallRewriter.HELPER) == 0 && count(after, "unregister", PostCallRewriter.EVENTBUS) == 1, "其他 bus unregister 保持原生");

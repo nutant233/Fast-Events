@@ -28,7 +28,7 @@ public final class CancelCheck {
 
         final FastDispatch.Holder holder = FastDispatch.holder();
         boolean ok = true;
-        for (int round = 0; round < 3; round++) {
+        for (int round = 0; round < 60; round++) {
             final int[] vanilla = counts(() -> bus.post(new CancelEvent()));
             final int[] fast = counts(() -> FastDispatch.post(bus, new CancelEvent(), holder));
             if (vanilla[0] != fast[0] || vanilla[1] != fast[1] || vanilla[2] != fast[2] || vanilla[3] != fast[3]) {

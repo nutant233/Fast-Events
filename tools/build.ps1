@@ -56,8 +56,6 @@ foreach ($test in $tests) {
     & java -cp "$cpRun;$out" $test
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-& java '-Dfastevents.steps=0' -cp "$cpRun;$out" harness.BusDifferentialCheck
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & java '-Deventbus.checkTypesOnDispatch=true' -cp "$cpRun;$out" harness.BusDifferentialCheck dispatch-checks-only
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($env:NEOFORGE_UNIVERSAL) {

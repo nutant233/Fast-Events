@@ -80,7 +80,11 @@ public final class PostCallRewriter {
             addHolderField(classNode, fieldName);
 
             method.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETSTATIC, classNode.name, fieldName, HOLDER_DESC));
-            final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "post",
+            SourceValue argument = frame.getStack(frame.getStackSize() - 1);
+            AbstractInsnNode source = argument.insns.size() == 1 ? argument.insns.iterator().next() : null;
+            if (source != null && source.getOpcode() == Opcodes.DUP) source = source.getPrevious();
+            boolean fixed = source != null && source.getOpcode() == Opcodes.NEW;
+            final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, fixed ? "postFixed" : "post",
                     "(" + BUS_DESC + EVENT_DESC + HOLDER_DESC + ")" + EVENT_DESC, false);
             method.instructions.set(call, replacement);
             this.postSites++;

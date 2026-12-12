@@ -57,11 +57,11 @@ public final class NeoForgeRewriteCheck {
         int postFlags = new FastEventsPlugin().processClassWithFlags(ILaunchPluginService.Phase.AFTER,
                 posts, Type.getObjectType(posts.name), "offline");
         require(postFlags == ILaunchPluginService.ComputeFlags.COMPUTE_MAXS, "post rewrite only needs max stack recomputation");
-        require(count(posts, PostCallRewriter.HELPER, "post") == 5, "plugin rewrites every recognized post");
+        require(count(posts, PostCallRewriter.HELPER, "postFixed") == 5, "plugin rewrites every recognized post");
         require(count(posts, PostCallRewriter.EVENTBUS, "post") == 0, "no recognized native posts remain");
         ClassWriter postWriter = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         posts.accept(new CheckClassAdapter(postWriter));
-        require(count(read(postWriter.toByteArray()), PostCallRewriter.HELPER, "post") == 5, "post bytecode roundtrip");
+        require(count(read(postWriter.toByteArray()), PostCallRewriter.HELPER, "postFixed") == 5, "post bytecode roundtrip");
         ClassNode overloaded = new ClassNode();
         overloaded.version = Opcodes.V17;
         overloaded.name = "test/Overloaded";

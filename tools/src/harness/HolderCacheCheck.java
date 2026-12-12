@@ -31,7 +31,51 @@ public final class HolderCacheCheck {
             for(Future<?> job:jobs) job.get(30,TimeUnit.SECONDS);
         } finally { threads.shutdownNow(); }
         var field=FastDispatch.Holder.class.getDeclaredField("cache"); field.setAccessible(true);
-        if(!field.get(holder).getClass().getSimpleName().equals("StateTable")) throw new AssertionError("unbounded chain retained");
-        System.out.println("HOLDER CACHE CHECK PASSED: bounded chain, hash promotion, concurrent population");
+        var single = FastDispatch.holder();
+        single.state(bus, A.class);
+        if (field.get(single) != bus.state(A.class)) throw new AssertionError("single state must be stored directly");
+        var many = FastDispatch.Holder.class.getDeclaredField("MANY");
+        many.setAccessible(true);
+        if (field.get(holder) != many.get(null)) throw new AssertionError("expected shared bus lookup");
+        if (bus.state(A.class).snapshot != null) throw new AssertionError("premature snapshot");
+        verifyWarmup();
+        int[] hits = {0};
+        for (int i = 0; i < 129; i++) bus.addListener(A.class, event -> hits[0]++);
+        for (int i = 0; i < 101; i++) FastDispatch.post(bus, new A(), holder);
+        if (hits[0] != 129 * 101 || !bus.state(A.class).snapshot.generated || bus.state(A.class).snapshot.phases != null)
+            throw new AssertionError("chunking or phase allocation");
+        System.out.println("HOLDER CACHE CHECK PASSED: compact array, shared bus lookup, 129 listeners, concurrent population");
+    }
+    public static class Click extends Event implements ICancellableEvent {}
+
+    private static void verifyWarmup() {
+        var bus = (FastEventBus) FastEventBus.build(BusBuilder.builder());
+        var holder = FastDispatch.holder();
+        int[] hits = {0};
+        bus.addListener(Click.class, e -> e.setCanceled(true));
+        bus.addListener(Click.class, e -> { throw new AssertionError("cancel filter"); });
+        bus.addListener(true, Click.class, e -> e.setCanceled(false));
+        bus.addListener(Click.class, e -> hits[0]++);
+        var state = bus.state(Click.class);
+        java.util.function.Consumer<Click> temp = e -> {};
+        for (int i = 0; i < 5; i++) {
+            bus.addListener(Click.class, temp);
+            bus.post(new Click());
+            bus.unregister(temp);
+        }
+        for (int round = 0; round < 4; round++) {
+            for (int i = 0; i < 99; i++) bus.post(new Click());
+            if (state.snapshot.generated) throw new AssertionError("early compilation");
+            FastDispatch.postFixed(bus, new Click(), holder);
+            if (bus.activeDispatchers != (round < 3 ? 1 : 0) || bus.generatedDispatchers != Math.min(3, round + 1))
+                throw new AssertionError("dispatcher counts at post 100");
+            for (int i = 0; i < 100; i++) bus.post(new Click());
+            if (state.snapshot.generated != (round < 3)) throw new AssertionError("churn policy " + round);
+            if ((round & 1) == 0) bus.addListener(Click.class, temp);
+            else bus.unregister(temp);
+            if (bus.activeDispatchers != 0) throw new AssertionError("stale active count");
+        }
+        if (hits[0] != 805) throw new AssertionError("missing or repeated post");
+        System.out.println("WARMUP CHECK PASSED: cancellation, threshold, invalidation, loop only");
     }
 }

@@ -51,7 +51,7 @@ public final class FastEventsLocator implements IModFileCandidateLocator {
             ordered.put("fastevents", new FastEventsPlugin());
             UnsafeAccess.write(pluginHandler, LaunchPluginHandler.class, "plugins", ordered);
             LOGGER.info("[FastEvents] launch plugin order: {}", String.join(", ", ordered.keySet()));
-        } catch (final Throwable throwable) {
+        } catch (final Exception | LinkageError throwable) {
             fail("cannot inject the launch plugin", throwable);
         }
     }
@@ -71,7 +71,7 @@ public final class FastEventsLocator implements IModFileCandidateLocator {
                 final Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
                 field.setAccessible(true);
                 unsafe = (sun.misc.Unsafe) field.get(null);
-            } catch (final Throwable ignored) {
+            } catch (final ReflectiveOperationException | SecurityException ignored) {
             }
             UNSAFE = unsafe;
             OK = unsafe != null;

@@ -17,19 +17,19 @@
 package io.github.nutant.fastevents;
 
 import net.neoforged.bus.BusBuilderImpl;
-import net.neoforged.bus.ConsumerEventHandler;
+import net.neoforged.bus.GeneratedEventListener;
 import net.neoforged.bus.EventBusErrorMessage;
 import net.neoforged.bus.SubscribeEventListener;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import net.neoforged.bus.IWrapperListener;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 import net.jodah.typetools.TypeResolver;
 import net.neoforged.bus.api.Event;
@@ -43,13 +43,14 @@ import net.neoforged.bus.api.SubscribeEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import net.neoforged.bus.api.BusBuilder;
-import org.jetbrains.annotations.Nullable;
 
 public final class FastEventBus implements IEventExceptionHandler, IEventBus {
     private static final Logger LOGGER = LogManager.getLogger();
     private static final int PRIORITY_COUNT = EventPriority.values().length;
 
     private final Object mutationLock = new Object();
+    int activeDispatchers;
+    long generatedDispatchers;
     private final ConcurrentHashMap<Class<?>, EventState> states = new ConcurrentHashMap<>();
     private final java.util.HashMap<Object, List<Registration>> registrations = new java.util.HashMap<>();
     private final IEventExceptionHandler exceptionHandler;
@@ -196,10 +197,28 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
         register(eventType, target, method);
     }
 
-    @Nullable
-    private <T extends Event> Predicate<T> passNotGenericFilter(boolean receiveCanceled) {
-        // The cast is safe because the filter is removed if the event is not cancellable
-        return receiveCanceled ? null : e -> !((ICancellableEvent) e).isCanceled();
+    static final class ConsumerListener extends GeneratedEventListener implements IWrapperListener {
+        final Consumer<Event> consumer;
+        final boolean receiveCanceled;
+        private ConsumerListener unchecked;
+
+        ConsumerListener(Consumer<Event> consumer, boolean receiveCanceled) {
+            this.consumer = consumer;
+            this.receiveCanceled = receiveCanceled;
+        }
+
+        @Override public void invoke(Event event) {
+            if (!receiveCanceled && ((ICancellableEvent) event).isCanceled()) return;
+            consumer.accept(event);
+        }
+
+        @Override public EventListener getWithoutCheck() {
+            if (receiveCanceled) return this;
+            if (unchecked == null) unchecked = new ConsumerListener(consumer, true);
+            return unchecked;
+        }
+
+        @Override public String toString() { return consumer.toString(); }
     }
 
     @Override
@@ -214,7 +233,12 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
 
     @Override
     public <T extends Event> void addListener(final EventPriority priority, final boolean receiveCanceled, final Consumer<T> consumer) {
-        addListener(priority, passNotGenericFilter(receiveCanceled), consumer);
+        Class<T> eventClass = getEventClass(consumer);
+        if (Objects.equals(eventClass, Event.class))
+            LOGGER.warn( "Attempting to add a Lambda listener with computed generic type of Event. " +
+                    "Are you sure this is what you meant? NOTE : there are complex lambda forms where " +
+                    "the generic type information is erased and cannot be recovered at runtime.");
+        addListener(priority, receiveCanceled, eventClass, consumer);
     }
 
     @Override
@@ -239,7 +263,14 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
 
     @Override
     public <T extends Event> void addListener(final EventPriority priority, final boolean receiveCanceled, final Class<T> eventType, final Consumer<T> consumer) {
-        addListener(priority, passNotGenericFilter(receiveCanceled), eventType, consumer);
+        try {
+            classChecker.check(eventType);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "Listener for event " + eventType + " takes an argument that is not valid for this bus", e);
+        }
+        EventListener listener = new ConsumerListener((Consumer<Event>) consumer, receiveCanceled);
+        addToListeners(consumer, eventType, listener, priority);
     }
 
     @SuppressWarnings("unchecked")
@@ -250,26 +281,6 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
             throw new IllegalStateException("Failed to resolve consumer event type: " + consumer.toString());
         }
         return eventClass;
-    }
-
-    private <T extends Event> void addListener(final EventPriority priority, @Nullable Predicate<? super T> filter, final Consumer<T> consumer) {
-        Class<T> eventClass = getEventClass(consumer);
-        if (Objects.equals(eventClass, Event.class))
-            LOGGER.warn( "Attempting to add a Lambda listener with computed generic type of Event. " +
-                    "Are you sure this is what you meant? NOTE : there are complex lambda forms where " +
-                    "the generic type information is erased and cannot be recovered at runtime.");
-        addListener(priority, filter, eventClass, consumer);
-    }
-
-    private <T extends Event> void addListener(final EventPriority priority, @Nullable Predicate<? super T> filter, final Class<T> eventClass, final Consumer<T> consumer) {
-        try {
-            classChecker.check(eventClass);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(
-                    "Listener for event " + eventClass + " takes an argument that is not valid for this bus", e);
-        }
-        EventListener listener = filter == null ? new ConsumerEventHandler((Consumer<Event>) consumer) : new ConsumerEventHandler.WithPredicate((Consumer<Event>) consumer, (Predicate<Event>) filter);
-        addToListeners(consumer, eventClass, listener, priority);
     }
 
     private void register(Class<?> eventType, Object target, Method method) {
@@ -285,9 +296,12 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
             }
             EventState state = state(eventType);
             Objects.requireNonNull(target);
-            state.priorities.get(priority.ordinal()).put(listener, listener);
-            registrations.computeIfAbsent(target, k -> new ArrayList<>()).add(new Registration(state, priority, listener));
-            state.invalidate();
+            int index = priority.ordinal();
+            var records = registrations.computeIfAbsent(target, k -> new ArrayList<>());
+            if (state.priorities[index] == null) state.priorities[index] = new LinkedHashMap<>();
+            state.priorities[index].put(listener, listener);
+            records.add(new Registration(state, priority, listener));
+            state.invalidate(null);
         }
     }
 
@@ -327,16 +341,15 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
         synchronized (mutationLock) {
             List<Registration> removed = registrations.remove(object);
             if (removed == null) return;
-            var changed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<EventState, Boolean>());
+            var visited = removed.size() == 1 ? null : new java.util.HashSet<EventState>();
             for (Registration record : removed) {
-                if (record.state.priorities.get(record.priority.ordinal()).remove(record.listener) != null) {
-                    changed.add(record.state);
-                }
+                var state = record.state;
+                int index = record.priority.ordinal();
+                var bucket = state.priorities[index];
+                bucket.remove(record.listener);
+                if (bucket.isEmpty()) state.priorities[index] = null;
+                state.invalidate(visited);
             }
-            // A target may subscribe to several priorities and to both a parent and its child.
-            // Share the traversal set so each affected dependency is cleared at most once.
-            var visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<EventState, Boolean>());
-            for (EventState state : changed) state.invalidate(visited);
         }
     }
 
@@ -365,14 +378,10 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
         Snapshot snapshot = state.snapshot;
         if (snapshot == null) snapshot = state.resolve();
         EventListener[] listeners = snapshot.phases[phase.ordinal()];
-        int index = 0;
         try {
-            for (; index < listeners.length; index++) {
-                listeners[index].invoke(event);
-            }
-        } catch (Throwable throwable) {
-            handleFailure(event, listeners, index, throwable);
-            throw throwable;
+            Snapshot.loop(event, listeners);
+        } catch (Dispatcher.Failure failure) {
+            handleFailure(event, listeners, failure.index, failure.getCause());
         }
         return event;
     }
@@ -399,22 +408,74 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
     static final class Snapshot {
         final EventListener[] original;
         final EventListener[][] phases;
+        private static final int THRESHOLD = 100;
+        private static final java.util.concurrent.atomic.AtomicIntegerFieldUpdater<Snapshot> CALLS =
+                java.util.concurrent.atomic.AtomicIntegerFieldUpdater.newUpdater(Snapshot.class, "calls");
+        private volatile int calls;
         final Dispatcher dispatcher;
-        Snapshot(Class<?> type, EventListener[] original, EventListener[][] phases) {
+        final boolean generated;
+        Snapshot(EventState state, EventListener[] original, EventListener[][] phases) {
             this.original = original;
             this.phases = phases;
-            Dispatcher generated;
-            try { generated = DispatchGen.create(type, original); }
-            catch (RuntimeException | LinkageError failure) {
-                LOGGER.warn("[FastEvents] Cannot generate dispatcher for {}; using listener loop", type.getName(), failure);
-                generated = event -> {
-                    for (int i = 0; i < original.length; i++) {
-                        try { original[i].invoke(event); }
-                        catch (Throwable thrown) { throw new Dispatcher.Failure(thrown, i); }
+            generated = false;
+            dispatcher = original.length == 0 ? Dispatcher.EMPTY : state.loopOnly ? this::loop : new Warmup(state);
+        }
+
+        private Snapshot(Snapshot source, Dispatcher compiled) {
+            original = source.original;
+            phases = source.phases;
+            generated = compiled != null;
+            dispatcher = generated ? compiled : this::loop;
+        }
+
+        private final class Warmup implements Dispatcher {
+            private final EventState state;
+            Warmup(EventState state) { this.state = state; }
+
+            @Override public void dispatch(Event event) {
+                if (CALLS.incrementAndGet(Snapshot.this) == THRESHOLD && state.snapshot == Snapshot.this) {
+                    Dispatcher compiled = null;
+                    try {
+                        compiled = DispatchGen.create(original, event instanceof ICancellableEvent);
+                    } catch (RuntimeException | LinkageError failure) {
+                        LOGGER.warn("[FastEvents] Cannot generate dispatcher for {}; using listener loop", event.getClass(), failure);
                     }
-                };
+                    Snapshot next = new Snapshot(Snapshot.this, compiled);
+                    FastEventBus bus = state.owner;
+                    int active;
+                    long total;
+                    synchronized (bus.mutationLock) {
+                        if (state.snapshot == Snapshot.this) {
+                            if (next.generated) bus.activeDispatchers++;
+                            state.snapshot = next;
+                        }
+                        if (next.generated) bus.generatedDispatchers++;
+                        active = bus.activeDispatchers;
+                        total = bus.generatedDispatchers;
+                    }
+                    if (next.generated) {
+                        LOGGER.info("[FastEvents] Generated {} for {} (listeners={}, active={}, total={})",
+                                compiled.getClass().getName(), state.type.getName(), original.length, active, total);
+                    }
+                    next.dispatcher.dispatch(event);
+                } else {
+                    loop(event);
+                }
             }
-            dispatcher = generated;
+        }
+
+        private void loop(Event event) {
+            loop(event, original);
+        }
+
+        private static void loop(Event event, EventListener[] listeners) {
+            int i = 0;
+            try {
+                if (listeners.length == 1) listeners[0].invoke(event);
+                else for (; i < listeners.length; i++) listeners[i].invoke(event);
+            } catch (Throwable thrown) {
+                throw new Dispatcher.Failure(thrown, i);
+            }
         }
     }
 
@@ -423,50 +484,54 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
         final Class<?> type;
         final EventState parent;
         final List<EventState> children = new ArrayList<>();
-        final List<java.util.LinkedHashMap<EventListener, EventListener>> priorities = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        final LinkedHashMap<EventListener, EventListener>[] priorities =
+                (LinkedHashMap<EventListener, EventListener>[]) new LinkedHashMap<?, ?>[PRIORITY_COUNT];
+        private static final long WINDOW = 60_000_000_000L;
+        private long previous, older;
+        private int invalidations;
+        private boolean loopOnly;
         volatile Snapshot snapshot;
         EventState(FastEventBus owner, Class<?> type, EventState parent) {
             this.owner = owner;
             this.type = type;
             this.parent = parent;
-            for (int i = 0; i < PRIORITY_COUNT; i++) priorities.add(new java.util.LinkedHashMap<>());
-        }
-        void invalidate() {
-            snapshot = null;
-            for (EventState child : children) child.invalidate();
         }
         void invalidate(java.util.Set<EventState> visited) {
-            if (!visited.add(this)) return;
+            if (visited != null && !visited.add(this)) return;
+            if (snapshot != null && snapshot.generated) {
+                owner.activeDispatchers--;
+                long now = System.nanoTime();
+                if (invalidations >= 2 && now - older <= WINDOW) loopOnly = true;
+                older = previous;
+                previous = now;
+                invalidations++;
+            }
             snapshot = null;
             for (EventState child : children) child.invalidate(visited);
         }
-        void collect(int priority, List<EventListener> into) {
-            into.addAll(priorities.get(priority).values());
-            if (parent != null) parent.collect(priority, into);
-        }
+
         Snapshot resolve() {
             synchronized (owner.mutationLock) {
-                Snapshot cached = snapshot;
-                if (cached != null) return cached;
-                EventListener[][] phases = new EventListener[PRIORITY_COUNT][];
-                boolean cancellable = ICancellableEvent.class.isAssignableFrom(type);
-                List<EventListener> all = new ArrayList<>();
-                for (int i = 0; i < phases.length; i++) {
-                    List<EventListener> phase = new ArrayList<>();
-                    collect(i, phase);
-                    if (!cancellable) {
-                        for (int j = 0; j < phase.size(); j++) {
-                            if (phase.get(j) instanceof IWrapperListener wrapper) phase.set(j, wrapper.getWithoutCheck());
+                    Snapshot cached = snapshot;
+                    if (cached != null) return cached;
+                    EventListener[][] phases = owner.allowPerPhasePost ? new EventListener[PRIORITY_COUNT][] : null;
+                    boolean unwrap = !ICancellableEvent.class.isAssignableFrom(type);
+                    List<EventListener> all = new ArrayList<>();
+                    for (int i = 0; i < PRIORITY_COUNT; i++) {
+                        int start = all.size();
+                        for (EventState state = this; state != null; state = state.parent) {
+                            var bucket = state.priorities[i];
+                            if (bucket == null) continue;
+                            for (EventListener listener : bucket.values()) {
+                                all.add(unwrap && listener instanceof IWrapperListener wrapper
+                                        ? wrapper.getWithoutCheck() : listener);
+                            }
                         }
+                        if (phases != null) phases[i] = all.subList(start, all.size()).toArray(EventListener[]::new);
                     }
-                    phases[i] = phase.toArray(EventListener[]::new);
-                    all.addAll(phase);
-                }
-                Snapshot built = new Snapshot(type, all.toArray(EventListener[]::new), phases);
-                snapshot = built;
-                return built;
+                    return snapshot = new Snapshot(this, all.toArray(EventListener[]::new), phases);
             }
         }
     }
-
 }

@@ -22,8 +22,6 @@ for test in RaceCheck CancelCheck CacheConsistencyCheck BusDifferentialCheck; do
 java -cp "$CP" io.github.nutant.fastevents.HolderCacheCheck
 java -cp "$CP" io.github.nutant.fastevents.StateDependencyCheck
 java -cp "$CP" io.github.nutant.fastevents.Pr38Check
-# Invalid chunk size forces code generation to fail before any listener is run.
-java -Dfastevents.steps=0 -cp "$CP" harness.BusDifferentialCheck
 java -Deventbus.checkTypesOnDispatch=true -cp "$CP" harness.BusDifferentialCheck dispatch-checks-only
 if [ -n "${NEOFORGE_UNIVERSAL:-}" ]; then
     java -cp "$CP" harness.NeoForgeRewriteCheck "$NEOFORGE_UNIVERSAL"

@@ -16,7 +16,7 @@ Put the mod jar in `mods/`, or add it to the launcher's classpath. It works on b
 
 During class loading, Fast-Events changes the builder call that initializes `NeoForge.EVENT_BUS` to use `FastEventBus.build`. The replacement preserves the original builder configuration.
 
-Recognized `NeoForge.EVENT_BUS.post(event)` calls receive a static `Holder` field. The holder caches stable `EventState` references by runtime event class, including multiple event classes posted from the same site. Up to four bindings use a short chain with no Map lookup. More polymorphic sites switch to a hash table. Cold resolution looks up or creates the state in the bus.
+For `NeoForge.EVENT_BUS.post(new SomeEvent(...))`, a static `Holder` caches the event state directly. Dynamic sites cache one state, then a small array for up to four types. From the fifth type onward they use the bus map.
 
 Ordinary `bus.post(event)` looks up the event class in a Map, then uses the same state and generated dispatcher.
 
@@ -24,9 +24,9 @@ Ordinary `bus.post(event)` looks up the event class in a Map, then uses the same
 
 Each state holds a `volatile` reference to an immutable snapshot containing the listener array, phase arrays and dispatcher. Posting reads that reference into a local variable. If it is missing, the bus builds a new snapshot under the same lock used for registration changes; listener execution runs outside the lock. An in-flight post keeps its snapshot, including the listener array and index used for exception reporting.
 
-The native listener loop sends every listener through the same `invoke` instruction. Generated dispatchers instead give each listener its own field and call instruction, giving the JIT more opportunities to specialize and inline calls. `ConsumerEventHandler` is unpacked into the consumer and its optional predicate; `SubscribeEventListener` is unpacked into its handler with cancellation filtering emitted before the call. Unknown wrappers, or wrappers that cannot be unpacked, keep their original `invoke` call.
+On the 100th ordinary post with the same nonempty listener snapshot, the bus generates a dispatcher. Each listener gets a separate call site for the JIT to specialize. Consumer callbacks are invoked directly, with cancellation checks before each callback that requires one.
 
-A dispatcher is shared by posts using the same state snapshot, rather than generated separately for every posting site. If generation fails, the snapshot caches a listener loop before any listener executes.
+If three generated dispatchers for one event type are invalidated within 60 seconds, that type stays on the listener loop for the rest of the session. Generation logs show active and cumulative dispatcher counts for the bus.
 
 ### Registration and invalidation
 
@@ -49,7 +49,6 @@ No configuration is required. Optional JVM properties:
 | Property | Effect |
 |---|---|
 | `-Dfastevents.exclude=a.b,c.d` | Skip transformation for class names beginning with these package prefixes. |
-| `-Dfastevents.steps=64` | Maximum listener steps per generated method before splitting into helper methods; default 64. Use a positive integer. |
 | `-Dfastevents.dump=true` | Attempt to write generated dispatcher class files to the working directory for inspection. |
 
 ## Building

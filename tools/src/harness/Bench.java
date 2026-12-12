@@ -17,18 +17,20 @@ public final class Bench {
     private static Object escape;
 
     public static void main(final String[] args) throws Exception {
-        final String which = args.length > 0 ? args[0] : "eight-native";
-        final IEventBus bus = NeoForge.EVENT_BUS;
-        final int n = 4_000_000;
+        final String which = args.length > 0 ? args[0] : "post-native";
+        final IEventBus bus = which.endsWith("-native")
+                ? net.neoforged.bus.api.BusBuilder.builder().build() : NeoForge.EVENT_BUS;
+        System.out.println(which + " " + bus.getClass().getName());
+        final int n = Integer.getInteger("bench.iterations", 4_000_000);
 
         switch (which) {
-            case "post-native", "post-fast" -> {
+            case "post-native", "post-fast", "post-bus", "post-holder" -> {
                 for (int i = 0; i < 8; i++) {
                     bus.addListener(EventPriority.NORMAL, false, BenchEvent.class, e -> sink += 1);
                 }
                 final FastDispatch.Holder holder = FastDispatch.holder();
-                final boolean fast = which.endsWith("fast");
-                time(fast ? "FastDispatch.post, 8 consumer listeners" : "EventBus.post, 8 consumer listeners", n, () -> {
+                final boolean fast = which.endsWith("-holder") || which.endsWith("-fast");
+                time(which + ", 8 consumer listeners", n, () -> {
                     if (fast) {
                         FastDispatch.post(bus, new BenchEvent(), holder);
                     } else {
@@ -36,11 +38,11 @@ public final class Bench {
                     }
                 });
             }
-            case "subscribe-native", "subscribe-fast" -> {
+            case "subscribe-native", "subscribe-fast", "subscribe-bus", "subscribe-holder" -> {
                 bus.register(new SubscribeBench());
                 final FastDispatch.Holder holder = FastDispatch.holder();
-                final boolean fast = which.endsWith("fast");
-                time(fast ? "FastDispatch.post, 8 @SubscribeEvent" : "EventBus.post, 8 @SubscribeEvent", n, () -> {
+                final boolean fast = which.endsWith("-holder") || which.endsWith("-fast");
+                time(which + ", 8 @SubscribeEvent", n, () -> {
                     if (fast) {
                         FastDispatch.post(bus, new SubscribeEventHolder(), holder);
                     } else {
@@ -101,7 +103,7 @@ public final class Bench {
             final long end = System.nanoTime();
             best = Math.min(best, (end - start) / (double) iterations);
         }
-        System.out.printf("%-40s %7.2f ns/post%n", name, best);
+        System.out.printf("%-40s %7.2f ns/op%n", name, best);
     }
 
     public static class BenchEvent extends Event {
