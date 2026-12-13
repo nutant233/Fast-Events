@@ -1,94 +1,135 @@
 package io.github.nutant.fastevents;
 
 import net.minecraftforge.eventbus.api.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Standalone regression: run with the project's compiled main classes and eventbus/ASM classpath. */
 public final class WrappedDispatchCheck {
-    @Cancelable public static final class Probe extends Event { @Override public boolean isCancelable() { return true; } }
-    @Cancelable public static final class GenericProbe extends GenericEvent<Object> {
+    public static class Probe extends Event {
         @Override public boolean isCancelable() { return true; }
-        public GenericProbe() { super(); }
-        @SuppressWarnings({"rawtypes", "unchecked"})
-        public GenericProbe(Class<?> type) { super((Class) type); }
+    }
+    public static class GenericProbe<T> extends GenericEvent<T> {
+        @Override public boolean isCancelable() { return true; }
+        public GenericProbe() {}
+        public GenericProbe(Class<T> type) { super(type); }
     }
     public static final class GenericSubscriber {
         int hits;
-        @SubscribeEvent public void onGeneric(GenericEvent<String> event) { hits++; }
+        @SubscribeEvent public void onGeneric(GenericProbe<String> event) { hits++; }
     }
+
     public static void main(String[] args) {
-        int failures = 0;
-        failures += run("consumer listener type and identity", () -> {
-            AtomicInteger hits = new AtomicInteger();
-            IEventListener listener = new FastDispatch.ConsumerListener<Probe>(e -> hits.incrementAndGet(), false);
-            Dispatcher d = DispatchGen.create(Probe.class, new IEventListener[]{listener});
-            d.dispatchAndCancelled(new Probe(), (actual, event) -> {
-                require(actual == listener, "invoker must receive ConsumerListener, not Consumer");
-                actual.invoke(event);
-            });
-            require(hits.get() == 1, "consumer delivery");
-        });
-        failures += run("direct listener cancellation and invoker visibility", () -> {
-            AtomicInteger hits = new AtomicInteger(), calls = new AtomicInteger();
-            IEventListener listener = new FastDispatch.DirectListener(e -> hits.incrementAndGet(), "probe", false, null, null);
-            Dispatcher d = DispatchGen.create(Probe.class, new IEventListener[]{listener});
-            Probe e = new Probe(); e.setCanceled(true);
-            require(d.dispatchAndCancelled(e, (actual, event) -> { calls.incrementAndGet(); actual.invoke(event); }), "cancel return");
-            require(calls.get() == 1, "invoker observes cancelled listener even when its body skips");
-            require(hits.get() == 0, "cancelled listener must not execute");
-        });
-        failures += run("generic consumer filter and cancellation", () -> {
-            AtomicInteger hits = new AtomicInteger(), calls = new AtomicInteger();
-            IEventListener listener = new FastDispatch.ConsumerListener<GenericProbe>(e -> hits.incrementAndGet(), false, String.class);
-            Dispatcher d = DispatchGen.create(GenericProbe.class, new IEventListener[]{listener});
-            IEventBusInvokeDispatcher invoker = (actual, e) -> { calls.incrementAndGet(); actual.invoke(e); };
-            d.dispatchAndCancelled(new GenericProbe(Integer.class), invoker);
-            GenericProbe cancelled = new GenericProbe(String.class); cancelled.setCanceled(true);
-            d.dispatchAndCancelled(cancelled, invoker);
-            d.dispatchAndCancelled(new GenericProbe(String.class), invoker);
-            require(calls.get() == 3 && hits.get() == 1, "filter/cancellation must be enforced inside original listener");
-        });
-        failures += run("markers, receiveCancelled, failure index", () -> {
-            AtomicInteger hits = new AtomicInteger();
-            IEventListener listener = new FastDispatch.ConsumerListener<Probe>(e -> hits.incrementAndGet(), true);
-            Dispatcher d = DispatchGen.create(Probe.class, new IEventListener[]{EventPriority.NORMAL, listener});
-            Probe e = new Probe(); e.setCanceled(true);
-            d.dispatchAndCancelled(e, IEventListener::invoke);
-            require(hits.get() == 1 && e.getPhase() == EventPriority.NORMAL, "marker/cancel semantics");
-            RuntimeException expected = new RuntimeException("probe");
-            try { d.dispatchAndCancelled(new Probe(), (l, event) -> { if (l == listener) throw expected; l.invoke(event); });
-                throw new AssertionError("failure missing");
-            } catch (Dispatcher.Failure failure) { require(failure.index == 1 && failure.getCause() == expected, "failure context"); }
-        });
-        failures += run("native ASM generic wrapper preserved", () -> {
-            IEventBus bus = BusBuilder.builder().build();
-            GenericSubscriber subscriber = new GenericSubscriber();
-            bus.register(subscriber);
-            int id = FastDispatch.Access.UNSAFE.getInt(bus, FastDispatch.Access.BUSID);
-            IEventListener[] nativeListeners = net.minecraftforge.eventbus.api.EventListenerHelper
-                    .getListenerList(GenericProbe.class).getListeners(id);
-            IEventListener[] flattened = FastDispatch.Flatten.apply(nativeListeners);
-            Dispatcher d = DispatchGen.create(GenericProbe.class, flattened);
-            AtomicInteger observed = new AtomicInteger();
-            IEventBusInvokeDispatcher invoker = (actual, e) -> {
-                boolean found = false;
-                for (IEventListener expected : nativeListeners) if (actual == expected) found = true;
-                require(found, "wrapped invoker receives native listener identity");
-                observed.incrementAndGet(); actual.invoke(e);
-            };
-            d.dispatchAndCancelled(new GenericProbe(Integer.class), invoker);
-            GenericProbe cancelled = new GenericProbe(String.class); cancelled.setCanceled(true);
-            d.dispatchAndCancelled(cancelled, invoker);
-            d.dispatchAndCancelled(new GenericProbe(String.class), invoker);
-            require(subscriber.hits == 1 && observed.get() > 0, "ASM generic filter and cancellation");
-            bus.unregister(subscriber);
-        });
-        if (failures != 0) throw new AssertionError(failures + " wrapped checks failed");
+        FastEventBus bus = (FastEventBus) FastEventBus.build(BusBuilder.builder());
+        Probe empty = new Probe();
+        empty.setCanceled(true);
+        require(bus.post(empty), "empty snapshot preserves cancellation");
+        GenericSubscriber subscriber = new GenericSubscriber();
+        bus.register(subscriber);
+        AtomicInteger consumers = new AtomicInteger(), canceled = new AtomicInteger();
+        bus.addGenericListener(String.class, EventPriority.LOW, false, (GenericProbe<String> e) -> consumers.incrementAndGet());
+        bus.addGenericListener(String.class, EventPriority.HIGH, true, (GenericProbe<String> e) -> canceled.incrementAndGet());
+        List<IEventListener> original = new ArrayList<>();
+        bus.post(new GenericProbe<>(String.class), (listener, event) -> original.add(listener));
+        require(original.size() == 6 && original.get(0) == EventPriority.HIGH && original.get(2) == EventPriority.NORMAL
+                && original.get(4) == EventPriority.LOW, "native phase ordering");
+        FastDispatch.Holder holder = FastDispatch.holder();
+        AtomicInteger calls = new AtomicInteger();
+        IEventBusInvokeDispatcher invoker = (actual, event) -> {
+            require(actual == original.get(calls.getAndIncrement() % original.size()), "original wrapper identity");
+            actual.invoke(event);
+        };
+        for (int i = 0; i < 40; i++) {
+            FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+            GenericProbe<String> event = new GenericProbe<>(String.class);
+            event.setCanceled(true);
+            require(FastDispatch.postWrapped(event, invoker, holder), "wrapped cancellation return");
+            FastDispatch.postWrapped(new GenericProbe<>(String.class), invoker, holder);
+        }
+        require(calls.get() == 720 && subscriber.hits == 40 && consumers.get() == 40 && canceled.get() == 80,
+                "generic filtering, cancellation and receiveCanceled");
+        require(bus.activeDispatchers == 0, "wrapped posts must not count toward ordinary warmup");
+        for (int i = 0; i < 99; i++) bus.post(new GenericProbe<>(Integer.class));
+        FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+        require(bus.activeDispatchers == 0, "wrapped post after 99 ordinary posts");
+        bus.post(new GenericProbe<>(Integer.class));
+        require(bus.activeDispatchers == 1, "100th ordinary post generates dispatcher");
+        FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+        require(calls.get() == 732, "wrapped delivery before and after generation");
+        bus.post(new GenericProbe<>(Integer.class));
+        bus.post(new GenericProbe<>(String.class));
+        require(subscriber.hits == 41 && consumers.get() == 41 && canceled.get() == 81, "direct generic filters");
+        bus.unregister(subscriber);
+        bus.post(new GenericProbe<>(String.class));
+        require(subscriber.hits == 41 && consumers.get() == 42, "unregister invalidates generated snapshot");
+        for (boolean phases : new boolean[]{true, false}) checkFailure(phases);
+        checkCancellation();
         System.out.println("WRAPPED CHECKS PASSED");
     }
-    private static int run(String name, Runnable test) {
-        try { test.run(); System.out.println("PASS " + name); return 0; }
-        catch (Throwable e) { System.out.println("FAIL " + name + ": " + e); e.printStackTrace(System.out); return 1; }
+
+    public static class Counted extends Event {
+        int reads, hits;
+        boolean allowed, cancel;
+        @Override public boolean isCancelable() { reads++; return allowed; }
     }
-    private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
+
+    public static final class CountedSubscriber {
+        @SubscribeEvent public void onEvent(Counted event) { event.hits++; }
+    }
+
+    private static void checkCancellation() {
+        FastEventBus bus = new FastEventBus(BusBuilder.builder());
+        bus.addListener(EventPriority.HIGHEST, false, Counted.class, e -> { if (e.cancel) e.setCanceled(true); });
+        bus.register(new CountedSubscriber());
+        java.util.function.Consumer<Counted> count = e -> e.hits++;
+        bus.addListener(EventPriority.HIGH, false, Counted.class, count);
+        bus.addListener(EventPriority.LOW, true, Counted.class, e -> { if (e.cancel) e.setCanceled(false); });
+        bus.addListener(EventPriority.LOWEST, false, Counted.class, count);
+        for (int i = 0; i < 100; i++) bus.post(new Counted());
+        Counted plain = new Counted();
+        require(!bus.post(plain) && plain.hits == 3 && plain.reads == 0, "no hot isCancelable reads");
+        Counted dynamic = new Counted();
+        dynamic.allowed = dynamic.cancel = true;
+        require(!bus.post(dynamic) && dynamic.hits == 1, "same type can cancel and resume after warmup");
+        Counted changed = new Counted();
+        changed.allowed = true;
+        changed.setCanceled(true);
+        changed.allowed = false;
+        require(bus.post(changed) && changed.hits == 3, "current cancelability and raw canceled result");
+        bus.unregister(count);
+        Counted removed = new Counted();
+        bus.post(removed);
+        require(removed.hits == 1, "unregister removes both consumer wrappers");
+    }
+
+    private static void checkFailure(boolean phases) {
+        RuntimeException expected = new RuntimeException("probe");
+        AtomicInteger handled = new AtomicInteger();
+        FastEventBus bus = new FastEventBus(BusBuilder.builder().setTrackPhases(phases)
+                .setExceptionHandler((owner, event, original, index, cause) -> {
+                    require(cause == expected && index == 1 && original[0] == EventPriority.NORMAL,
+                            "native failure index and cause even with phase tracking disabled");
+                    handled.incrementAndGet();
+                }));
+        bus.addListener(EventPriority.NORMAL, false, Probe.class, e -> { throw expected; });
+        for (int i = 0; i < 202; i++) {
+            Probe event = new Probe();
+            try {
+                if (i % 2 == 0) bus.post(event);
+                else bus.post(event, (listener, e) -> {
+                    if (listener instanceof EventPriority) listener.invoke(e);
+                    else throw expected;
+                });
+                throw new AssertionError("missing exception");
+            } catch (RuntimeException failure) {
+                require(failure == expected && event.getPhase() == (phases ? EventPriority.NORMAL : null),
+                        "original throwable and phase tracking");
+            }
+        }
+        require(handled.get() == 202 && bus.activeDispatchers == 1, "handler called once per failure");
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
 }

@@ -1,107 +1,35 @@
 # Fast-Events
 
-English | [中文](README.zh-CN.md)
+[中文](README.zh-CN.md) · **Minecraft 1.18.2 · Forge 40.x · Java 17**
 
-Speeds up `MinecraftForge.EVENT_BUS` for Minecraft 1.18.2 / Forge 40.x. Drop-in: no config, no other mods required.
+Every tick, Forge calls mods that listen for game updates. One might check an equipped item, another might update a status effect. Even when both return immediately, Forge still spends time calling them.
 
-Every listener invocation on the Forge bus goes through a generated, fully inlined dispatcher instead of a
-megamorphic loop, and event objects are not even constructed when nobody listens to that event class.
+Fast-Events cuts down on that overhead. Put the jar in `mods/` and restart the game or server. No configuration is required.
 
-| 8 listeners | vanilla | this mod |
-|---|---|---|
-| `@SubscribeEvent` | 52.2 ns | **9.3 ns** |
-| `addListener(this::x)` (8 different refs) | 51.2 ns | **7.8 ns** |
-| `addListener(consumer)` | 20.2 ns | **6.1 ns** |
-| generic (`AttachCapabilitiesEvent<T>` style) | 49.1 ns | **12.7 ns** |
-| 8 listeners spread over 5 priorities | — | **5.6 ns** |
-| `new Event()` (escaped) | — | ~3.4 ns |
+## Which events benefit?
 
-Per post, on Forge 40.3.x / eventbus 5.0.3, Java 21. Wider listener arrays stay ahead of vanilla too: 128 listeners
-248 ns → **94 ns**, 512 listeners 1418 ns → **608 ns**.
+Suppose eight mods listen for player ticks. As long as the list stays the same, Forge calls the same eight methods in the same order every tick.
 
-## Versions
+Fast-Events replaces `MinecraftForge.EVENT_BUS` with `FastEventBus`. It walks the list for the first 99 ordinary posts, then generates code for those eight calls on the 100th. Later posts reuse the code. Rare events never pay the cost of generating it.
 
-One branch per Minecraft version; the code is the same, only the bus and loader it targets differ.
+Mods still register and remove listeners through Forge as usual. Changes take effect on the next post. If changes invalidate generated code three times in a minute, that event type goes back to the loop until restart. Mods’ own buses are unaffected.
 
-| Minecraft | Loader | Branch |
-|---|---|---|
-| 1.21.1 | NeoForge 21.1.x | `1.21` |
-| 1.20.1 | Forge 47.x | `1.20` |
-| 1.19.2 | Forge 43.x | `1.19` |
-| 1.18.2 | Forge 40.x | `1.18` |
-| 1.16.5 | Forge 36.x | `1.16` |
+Search the game log for `[FastEvents] Generated` to see which events have a dispatcher. `listeners` counts listeners for that event, `active` counts dispatchers currently in use, and `total` counts all dispatchers generated since startup.
 
-## How it works
+Fast-Events implements `IEventBus` directly. Mods that cast `MinecraftForge.EVENT_BUS` to Forge’s concrete `EventBus` class may fail.
 
-`EventBus.post` walks an `IEventListener[]` and calls `listeners[i].invoke(event)`. That one call site sees every
-listener class in the game, so the JIT cannot inline any of them.
+## Time per event
 
-Instead, each `post` call site caches a dispatcher generated for the listener array of that event class: every
-listener gets its own field and its own call instruction, so each call site has exactly one receiver type and is
-inlined all the way down into the listener body. Priority markers become `event.setPhase(...)` calls, the
-`isCanceled()` check disappears for non-cancelable events, and registration is taken over as well, so
-`addListener(consumer)` skips Forge's cast-filter and `NamedEventListener` layers.
+Each number covers one post to the entire group of listeners, in nanoseconds. Lower is faster. The listeners do little more than increment a counter so the cost of dispatch is easier to see.
 
-For 8 consumer listeners at `NORMAL` priority the generated class is essentially this:
+| Test | Forge | Fast-Events |
+|---|---:|---:|
+| 8 `addListener` callbacks | 19.76 | 11.49 |
+| 8 `@SubscribeEvent` methods | 48.19 | 14.32 |
+| 8 listeners with generic filters | 46.75 | 15.61 |
 
-```java
-public final class Gen0 implements Dispatcher {
-    private final Consumer f0;                  // one field per listener
-    ...
-    private final Consumer f7;
+Ryzen 7 5800H, Java 21, Forge eventbus 5.0.3. Each case in the [benchmark](tools/src/harness/Bench.java) ran in three fresh JVMs. Each JVM reported its best of six rounds after warmup. The table shows the median of those three results. These timings cannot predict the frame rate of a modpack.
 
-    @Override
-    public void dispatch(Event event) {
-        event.setPhase(EventPriority.NORMAL);   // priority marker, inlined
-        try { f0.accept(event); } catch (Throwable t) { throw new Failure(t, 1); }
-        ...                                     // one block per listener, in order
-    }
+## Reporting a problem
 
-    @Override
-    public boolean dispatchAndCancelled(Event event) {
-        dispatch(event);
-        return false;                           // not @Cancelable, so no isCanceled() call
-    }
-}
-```
-
-The dispatcher is built lazily on the first post of an event class and rebuilt when that class's listener array
-changes. A call site that posts more than one event class keeps a cache entry per class.
-
-## Install
-
-Pick one:
-
-1. **`mods/`** — drop the jar next to your other mods.
-2. **Launch classpath** — put it on the launcher classpath instead.
-
-`mods/` is the normal way; the jar registers itself as a transformer and is not loaded as a regular mod.
-
-## Config
-
-Optional system properties:
-
-| property | effect |
-|---|---|
-| `-Dfastevents.guard=false` | disable the "skip `new Event()` when nobody listens" shortcut |
-| `-Dfastevents.audit=true` | verify the cached listener array on every post and log late registrations |
-| `-Dfastevents.diag=true` | log listeners that were registered through a path this mod does not rewrite |
-| `-Dfastevents.exclude=a.b,c.d` | do not touch classes under these packages (diagnostic escape hatch) |
-
-## What it covers
-
-* `post(Event)` and `post(Event, IEventBusInvokeDispatcher)`
-* `addListener(...)` and `addGenericListener(...)` — all overloads
-* `unregister(Object)`
-
-`post` is only taken over when the bus is `MinecraftForge.EVENT_BUS`. Registrations work on any `EventBus`, so a
-mod's private bus keeps its own listeners; anything unexpected falls back to the vanilla call.
-
-Not covered: `bus.register(obj)` (unchanged, and already cheap) and `post` call sites where the bus reference cannot
-be determined at load time — those keep the vanilla path.
-
-## Compatibility
-
-* Minecraft 1.18.2, Forge 40.x — tested with eventbus 5.0.3.
-* Client and server.
-* Only replaces call sites; no mixins, no changes to Forge or eventbus classes.
+If a feature stops working, try the same steps in the same world with Fast-Events removed. If you can reproduce the difference, [open an issue](https://github.com/nutant233/Fast-Events/issues) with the Forge and mod versions, steps to reproduce, and the game log.

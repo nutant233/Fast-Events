@@ -22,6 +22,7 @@ function Find-Jar([string]$group, [string]$artifact, [string]$version) {
 }
 
 $jars = @(
+    (Find-Jar 'it.unimi.dsi' 'fastutil' '8.5.6'),
     (Find-Jar 'net.minecraftforge' 'eventbus' '5.0.3'),
     (Find-Jar 'cpw.mods' 'modlauncher' '9.1.3'),
     (Find-Jar 'org.apache.logging.log4j' 'log4j-api' '2.17.1'),
@@ -49,7 +50,7 @@ Write-Host "compiling $($sources.Count) sources (eventbus 5.0.3) ..."
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "running harness (eventbus 5.0.3) ..."
-& java -cp "$cp;$out" harness.Harness
+& java -cp "$cp;$out" harness.Harness @args
 $rc1 = $LASTEXITCODE
 
 Write-Host ""
@@ -58,25 +59,26 @@ Write-Host "running harness (eventbus 5.0.3, -Deventbus.namelisteners=true) ..."
 $rc3 = $LASTEXITCODE
 
 Write-Host ""
-Write-Host "running concurrency check (posts from several threads while registrations clear the cache) ..."
+Write-Host "running concurrency check (posts from several threads during listener changes) ..."
 & java -cp "$cp;$out" harness.RaceCheck
 $rc4 = $LASTEXITCODE
 
-foreach ($flags in @(@(), @('-Dfastevents.audit=true'), @('-Dfastevents.audit=true', '-Dfastevents.diag=true'))) {
-    & java @flags -cp "$cp;$out" io.github.nutant.fastevents.CacheConsistencyCheck
-    $rc4 = $rc4 -bor $LASTEXITCODE
-}
+& java '-Deventbus.checkTypesOnDispatch=true' -cp "$cp;$out" io.github.nutant.fastevents.CacheConsistencyCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
 & java -cp "$cp;$out" io.github.nutant.fastevents.WrappedDispatchCheck
 $rc4 = $rc4 -bor $LASTEXITCODE
 & java '-Deventbus.namelisteners=true' -cp "$cp;$out" io.github.nutant.fastevents.WrappedDispatchCheck
 $rc4 = $rc4 -bor $LASTEXITCODE
 
 Write-Host ""
+if ($env:FASTEVENTS_SKIP_BENCH -ne '1') {
 Write-Host "bench (one JVM per case):"
 $cases = @('eight-native','eight-fast','eight-markers','eight-dispatch-only','alloc','asm-native','asm-fast','arg1-native','arg1-fast','generic-native','generic-fast','alt-native','alt-shared','alt-split','alt3-native','alt3-shared','alt3-split','multi16-native','multi16-shared','multi16-split','asm-parse','asm-wrapper-gen','lambda-gen','unregister-all','unregister-one')
 foreach ($c in $cases) {
     Write-Host ("  [" + $c + "]")
     & java -cp "$cp;$out" harness.Bench $c | Where-Object { $_ -match 'ns/' }
+    $rc4 = $rc4 -bor $LASTEXITCODE
+}
 }
 
 Write-Host ("rc1=" + $rc1 + " rc3=" + $rc3 + " rc4=" + $rc4)

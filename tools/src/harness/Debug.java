@@ -14,7 +14,7 @@ import org.objectweb.asm.tree.VarInsnNode;
 
 import java.io.InputStream;
 
-/** 打印改写后的 TestTarget 字节码，用来核对 guard 的形状。 */
+/** 打印改写后的 TestTarget 字节码，用来核对发布调用点。 */
 public final class Debug {
     public static void main(String[] args) throws Exception {
         final byte[] bytes;
@@ -49,8 +49,7 @@ public final class Debug {
         }
         final PostCallRewriter rewriter = new PostCallRewriter();
         rewriter.rewrite(node);
-        System.out.println("postSites=" + rewriter.postSites + " guardSites=" + rewriter.guardSites
-                + " hookSites=" + rewriter.hookSites);
+        System.out.println("postSites=" + rewriter.postSites + " holders=" + rewriter.holders);
         for (final MethodNode method : node.methods) {
             final ClassNode single = new ClassNode();
             single.name = node.name;
