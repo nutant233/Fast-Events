@@ -30,7 +30,7 @@ public final class CancelCheck {
         boolean ok = true;
         for (int round = 0; round < 60; round++) {
             final int[] vanilla = counts(() -> bus.post(new CancelEvent()));
-            final int[] fast = counts(() -> FastDispatch.post(bus, new CancelEvent(), holder));
+            final int[] fast = counts(() -> FastDispatch.post(new CancelEvent(), holder));
             if (vanilla[0] != fast[0] || vanilla[1] != fast[1] || vanilla[2] != fast[2] || vanilla[3] != fast[3]) {
                 System.out.println("  [FAIL] vanilla=" + java.util.Arrays.toString(vanilla)
                         + " fast=" + java.util.Arrays.toString(fast));

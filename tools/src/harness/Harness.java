@@ -91,14 +91,14 @@ public final class Harness {
         final OrderSubscriber order = new OrderSubscriber();
         bus.register(order);
         final Class<?> orderEvent = Class.forName("harness.Harness$OrderEvent", true, Harness.class.getClassLoader());
-        FastDispatch.post(bus, (Event) orderEvent.getConstructor().newInstance(), FastDispatch.holder());
+        FastDispatch.post((Event) orderEvent.getConstructor().newInstance(), FastDispatch.holder());
         check(order.order.equals(List.of("highest", "normal", "lowest")),
                 "优先级顺序应为 HIGHEST->NORMAL->LOWEST，实际 " + order.order);
 
         final CancelSubscriber cancel = new CancelSubscriber();
         bus.register(cancel);
         final Class<?> cancelEvent = Class.forName("harness.Harness$CancelEvent", true, Harness.class.getClassLoader());
-        FastDispatch.post(bus, (Event) cancelEvent.getConstructor().newInstance(), FastDispatch.holder());
+        FastDispatch.post((Event) cancelEvent.getConstructor().newInstance(), FastDispatch.holder());
         check(cancel.canceller == 1, "取消者的监听器应被调用，实际 " + cancel.canceller);
         check(cancel.afterCancel == 0, "取消后 NORMAL 监听器不应被调用，实际 " + cancel.afterCancel);
         check(cancel.receiver == 1, "receiveCanceled=true 的监听器应收到取消事件，实际 " + cancel.receiver);
@@ -108,22 +108,22 @@ public final class Harness {
         bus.addListener(EventPriority.NORMAL, false, MixedSecond.class, e -> sharedHits[0]++);
         bus.addListener(EventPriority.NORMAL, false, MixedThird.class, e -> sharedHits[0]++);
         final FastDispatch.Holder shared = FastDispatch.holder();
-        FastDispatch.post(bus, new MixedFirst(), shared);
-        FastDispatch.post(bus, new MixedSecond(), shared);
-        FastDispatch.post(bus, new MixedThird(), shared);
-        FastDispatch.post(bus, new MixedFirst(), shared);
+        FastDispatch.post(new MixedFirst(), shared);
+        FastDispatch.post(new MixedSecond(), shared);
+        FastDispatch.post(new MixedThird(), shared);
+        FastDispatch.post(new MixedFirst(), shared);
         check(sharedHits[0] == 4, "同一个 Holder 上混用多个事件类都应命中，实际 " + sharedHits[0]);
 
         final CrossSubscriber cross = new CrossSubscriber();
         bus.register(cross);
         final FastDispatch.Holder crossHolder = FastDispatch.holder();
-        FastDispatch.post(bus, new OrderEvent(), crossHolder);
+        FastDispatch.post(new OrderEvent(), crossHolder);
         check(cross.hits == 1, "预热 Holder 应分发 OrderEvent");
         cross.hits = 0;
         boolean crossSafe = true;
         String crossError = "";
         try {
-            FastDispatch.post(bus, new MixedFirst(), crossHolder);
+            FastDispatch.post(new MixedFirst(), crossHolder);
         } catch (final Throwable throwable) {
             crossSafe = false;
             crossError = throwable.toString();
@@ -147,10 +147,10 @@ public final class Harness {
         check(test.Counters.constructions == 1, "有监听器时应正常构造，实际 " + test.Counters.constructions);
 
         final int[] lateHits = {0};
-        FastDispatch.post(bus, new MixedSecond(), FastDispatch.holder());
+        FastDispatch.post(new MixedSecond(), FastDispatch.holder());
         bus.addListener(EventPriority.NORMAL, false, MixedSecond.class,
                 (MixedSecond e) -> lateHits[0]++);
-        FastDispatch.post(bus, new MixedSecond(), FastDispatch.holder());
+        FastDispatch.post(new MixedSecond(), FastDispatch.holder());
         check(lateHits[0] == 1, "通过原生 API 注册后应立刻生效，实际 " + lateHits[0]);
 
         System.out.println(failures == 0 ? "ALL CHECKS PASSED" : "FAILURES: " + failures);

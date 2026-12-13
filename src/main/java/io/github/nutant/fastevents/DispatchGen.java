@@ -1,7 +1,6 @@
 package io.github.nutant.fastevents;
 
 import net.neoforged.bus.SubscribeEventListener;
-import net.neoforged.bus.api.Event;
 import net.neoforged.bus.api.EventListener;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
@@ -127,7 +126,8 @@ final class DispatchGen implements Opcodes {
             final Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
             return field;
-        } catch (final NoSuchFieldException | SecurityException | java.lang.reflect.InaccessibleObjectException failed) {
+        } catch (final NoSuchFieldException | SecurityException |
+                       java.lang.reflect.InaccessibleObjectException failed) {
             return null;
         }
     }
@@ -143,7 +143,9 @@ final class DispatchGen implements Opcodes {
         }
     }
 
-    /** One listener call the generated dispatcher performs. */
+    /**
+     * One listener call the generated dispatcher performs.
+     */
     private static final class Step {
         final Object target;
         final boolean consumer;

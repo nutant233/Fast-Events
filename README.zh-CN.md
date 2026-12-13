@@ -1,68 +1,34 @@
 # Fast-Events
 
-[English](README.md) | 中文
+[English](README.md) · Minecraft 1.21.1 · NeoForge 21.1.169 及以上 · Java 21
 
-Fast-Events 为 Minecraft 1.21.1 提供独立的 `IEventBus` 实现，替换 `NeoForge.EVENT_BUS`。它在可识别的事件发布调用点缓存事件状态，并为每个事件类当前的监听器生成分发代码，减少发布路径上的工作。
+Fast-Events 用来降低 NeoForge 的事件分发开销。拿玩家每 tick 触发一次的事件来说，服务器以 20 TPS 运行、同时有 10 人在线时，光这一种事件每秒就要发 200 次。
 
-需要 Java 21 和 NeoForge 21.1.169 或更高版本，使用 NeoForge 21.1.234 构建。
+## 安装
 
-## 安装与使用
+把适用于 NeoForge 1.21.1 的 jar 放进客户端或服务端的 `mods/`，重启即可。无需配置。
 
-将模组 jar 放入 `mods/`，也可以加入启动器的 classpath。客户端和服务端均可使用。已有模组继续通过 `NeoForge.EVENT_BUS` 和 `IEventBus` API 注册、发布事件，无需修改调用代码。
+## 为什么有些事件会更快？
 
-## 实现原理
+假设八个模组都在监听玩家的 tick 事件。每次事件发生，NeoForge 都要按顺序调用这八个监听器。通常从玩家进服到离开，负责处理这个事件的还是那几个模组。
 
-### 总线初始化与调用点缓存
+Fast-Events 利用的就是这一点。前 99 次照常遍历列表。如果监听器一直没变，第 100 次就按这份名单生成一段代码，依次调用这八个监听器。以后再发同一种事件，就可以复用这段代码。很少触发的事件也就不用付出生成代码的开销。
 
-Fast-Events 在类加载时，将初始化 `NeoForge.EVENT_BUS` 的 builder 调用改为 `FastEventBus.build`。替换保留原 builder 配置。
+模组随时可以添加或移除监听器，下一次就按新列表执行。要是同一种事件在一分钟内有三次刚生成的代码又因列表变动而失效，Fast-Events 就不再给它生成代码，直到下次启动。
 
-对于 `NeoForge.EVENT_BUS.post(new SomeEvent(...))`，调用点的静态 `Holder` 直接缓存事件状态，命中后无需判断事件类型或查 Map。动态调用点只有一种类型时直接缓存状态，两到四种类型使用小数组，从第五种类型开始复用总线的 Map。
+## 性能测试
 
-普通 `bus.post(event)` 按事件类型查 Map，之后使用相同的状态和生成分发器。
+每次发出一个事件，让八个监听器各做一次计数。下表是完成这八次通知的总耗时，单位为纳秒。
 
-### 监听器分发
+| 监听方式 | NeoForge 原生 | FastEventBus | FastEventBus 加调用点缓存 |
+|---|---:|---:|---:|
+| `addListener` | 19.79 | 11.02 | 7.49 |
+| `@SubscribeEvent` | 35.69 | 18.59 | 12.01 |
 
-每个状态通过一个 `volatile` 引用持有不可变快照，快照包含监听器数组、分阶段数组和分发器。发布时先将引用读入局部变量；快照为空时，在与注册变更共用的锁内构建，实际执行监听器则在锁外进行。已经开始的发布持有自己的快照，异常报告使用的监听器数组和索引也来自该快照。
+后两列用的是同一个模组。通常，事件总线要先根据事件类型查找监听器信息。如果代码直接调用 `NeoForge.EVENT_BUS.post`，Fast-Events 还可以在发出事件的地方记住查询结果，省去下次查找。这项优化会自动生效。
 
-同一份非空监听器快照在第 100 次普通发布时生成分发器。每个监听器都有独立的调用指令，便于 JIT 内联。分发器直接调用 Consumer，并在需要时于每次回调前检查取消状态。
+[测试程序](tools/src/harness/Bench.java)在 Ryzen 7 5800H、Java 21、NeoForge bus 8.0.5 上单线程运行。每项测三次，每次新开 JVM，预热后取六轮中的最快一轮，表中列出三次的中位数。测试不含首次生成代码的时间。实际游戏里，如果耗时主要在模组自己的逻辑上，比如搜索附近实体，帧率变化可能很小。
 
-同一事件类型的生成分发器在 60 秒内失效三次后，该类型在本次运行中固定使用循环分发。生成日志会显示总线当前生效和累计生成的分发器数量。
+## 兼容性
 
-### 注册与缓存失效
-
-注册记录保存了 target 到事件状态、优先级和监听器的反向关系，注销 target 时可直接找到并删除相应监听器。每个优先级使用基于 JDK `LinkedHashMap` 的有序集合，按插入顺序遍历，监听器删除的平均复杂度为 O(1)。映射使用普通的 `equals`/`hashCode` 语义。同一 consumer 多次注册仍会保留不同的包装器。
-
-事件状态记录具体父子事件之间的依赖。监听器变更只清空相关状态及依赖它的子类状态的快照，批量注销时每个受影响依赖只处理一次。Holder 继续持有原来的稳定状态引用，无需全局扫描 Holder，也无需在每次发布时比较监听器数组。
-
-## 语义与兼容性
-
-总线实现了 `IEventBus` 的注册重载和生命周期方法，保留优先级及插入顺序、受支持的事件继承、取消与 predicate 过滤、停用和启动行为，以及异常处理器报告。分阶段发布保留权限检查和分阶段监听器数组，目前仍使用循环分发。
-
-注册时校验事件类型和监听方法。发布时的类型校验处于关闭状态，包括设置了 `checkTypesOnDispatch()` 或 `eventbus.checkTypesOnDispatch` 的情况。
-
-兼容性基于 `IEventBus` 接口；将 `NeoForge.EVENT_BUS` 强转为具体的 `EventBus` 类或依赖其内部实现的模组可能需要适配。替换范围为 `NeoForge.EVENT_BUS`。
-
-## 配置
-
-正常使用无需配置。以下 JVM 系统属性可选：
-
-| 属性 | 作用 |
-|---|---|
-| `-Dfastevents.exclude=a.b,c.d` | 跳过类名以这些包名前缀开头的类。 |
-| `-Dfastevents.dump=true` | 尝试将生成的分发器 class 文件写到工作目录，供检查使用。 |
-
-## 构建
-
-使用 JDK 21：
-
-```sh
-./gradlew build
-```
-
-产物位于 `build/libs/`。准备好 `tools/check.sh` 中列出的本地依赖 jar（包括 `net.neoforged:bus:8.0.5`）后，运行离线检查：
-
-```sh
-FE_DEPS=/path/to/dependency-jars sh tools/check.sh
-```
-
-设置 `NEOFORGE_UNIVERSAL` 指向本地 NeoForge universal jar，可一并检查真实的初始化字节码。Windows 下的 `tools/build.ps1` 使用本地 Gradle 缓存中的依赖，也可通过 `gradlew.bat harness` 调用。
+Fast-Events 只替换 `NeoForge.EVENT_BUS`。直接依赖原版 `EventBus` 内部实现的模组可能不兼容。遇到问题时，请在 [Issues](https://github.com/nutant233/Fast-Events/issues) 附上日志、模组版本和复现步骤。

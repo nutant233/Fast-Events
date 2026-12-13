@@ -131,7 +131,7 @@ public final class BusDifferentialCheck {
             List<String> log = new ArrayList<>();
             outcome(log, "ordinary", () -> checked.post(new Other()));
             outcome(log, "holder", () -> {
-                if (fast) FastDispatch.post(checked, new Other(), FastDispatch.holder());
+                if (fast) FastDispatch.post(new Other(), FastDispatch.holder());
                 else checked.post(new Other());
             });
             outcome(log, "phase", () -> checked.post(EventPriority.NORMAL, new Other()));

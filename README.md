@@ -1,68 +1,34 @@
 # Fast-Events
 
-English | [中文](README.zh-CN.md)
+[中文](README.zh-CN.md) · Minecraft 1.21.1 · NeoForge 21.1.169 or later · Java 21
 
-Fast-Events replaces `NeoForge.EVENT_BUS` with an independent `IEventBus` implementation for Minecraft 1.21.1. It caches event state at recognized posting sites and generates dispatch code for each event class's current listeners, reducing work on the posting path.
+Fast-Events reduces the time NeoForge spends calling mods that listen for game events. With ten players online at 20 TPS, an event that fires once per player per tick goes out 200 times a second.
 
-Requires Java 21 and NeoForge 21.1.169 or later. Built against NeoForge 21.1.234.
+## Installation
 
-## Installation and use
+Put the NeoForge 1.21.1 jar in the client or server `mods/` folder and restart. No configuration is required.
 
-Put the mod jar in `mods/`, or add it to the launcher's classpath. It works on both client and server. Existing mods keep using `NeoForge.EVENT_BUS` and the `IEventBus` API; no changes to event registration or posting code are needed.
+## Why frequent events benefit
 
-## How it works
+Suppose eight mods listen for player ticks. NeoForge walks the list and calls each listener in order. Often those same eight listeners handle every tick from login to logout.
 
-### Bus initialization and call-site caching
+Fast-Events walks the list for the first 99 posts. If the list stays the same, on the 100th post it generates code that calls those eight listeners in order. Later posts reuse that code. Events that rarely fire never pay the cost of generating it.
 
-During class loading, Fast-Events changes the builder call that initializes `NeoForge.EVENT_BUS` to use `FastEventBus.build`. The replacement preserves the original builder configuration.
+When a mod adds or removes a listener, the next post uses the updated list. This works even if the mod saved a reference to `NeoForge.EVENT_BUS` earlier. If changes invalidate generated code three times in a minute, Fast-Events uses the loop for that event type until the game or server restarts.
 
-For `NeoForge.EVENT_BUS.post(new SomeEvent(...))`, a static `Holder` caches the event state directly. Dynamic sites cache one state, then a small array for up to four types. From the fifth type onward they use the bus map.
+## Performance
 
-Ordinary `bus.post(event)` looks up the event class in a Map, then uses the same state and generated dispatcher.
+Each listener increments a counter. Times are in nanoseconds for one event reaching all eight listeners.
 
-### Listener dispatch
+| Registration | Native NeoForge | FastEventBus | FastEventBus with call-site caching |
+|---|---:|---:|---:|
+| `addListener` | 19.79 | 11.02 | 7.49 |
+| `@SubscribeEvent` | 35.69 | 18.59 | 12.01 |
 
-Each state holds a `volatile` reference to an immutable snapshot containing the listener array, phase arrays and dispatcher. Posting reads that reference into a local variable. If it is missing, the bus builds a new snapshot under the same lock used for registration changes; listener execution runs outside the lock. An in-flight post keeps its snapshot, including the listener array and index used for exception reporting.
+The last two columns use the same mod. A regular post looks up the event type on the bus. When Fast-Events recognizes a direct call to `NeoForge.EVENT_BUS`, it can remember the result where the event was posted and skip that lookup next time. This happens automatically.
 
-On the 100th ordinary post with the same nonempty listener snapshot, the bus generates a dispatcher. Each listener gets a separate call site for the JIT to specialize. Consumer callbacks are invoked directly, with cancellation checks before each callback that requires one.
+The [benchmark](tools/src/harness/Bench.java) ran on one thread with a Ryzen 7 5800H, Java 21 and NeoForge bus 8.0.5. Each case ran in three fresh JVMs. The table shows the median of their best times across six rounds after warmup. This excludes code generation. If a listener spends most of its time searching for nearby entities, for example, calling it faster may make little difference to frame rate.
 
-If three generated dispatchers for one event type are invalidated within 60 seconds, that type stays on the listener loop for the rest of the session. Generation logs show active and cumulative dispatcher counts for the bus.
+## Compatibility
 
-### Registration and invalidation
-
-Registration records link each target back to its event state, priority and listener. Unregistering a target uses those records to remove its listeners directly. Each priority uses an insertion-ordered collection backed by a JDK `LinkedHashMap`, with expected O(1) listener removal. The maps use ordinary `equals`/`hashCode` semantics. Repeated registrations of the same consumer retain separate wrappers.
-
-Event states track their concrete parent/child dependencies. A listener change clears snapshots only for the affected state and its dependent descendants; batch unregistration visits each affected dependency once. Holders keep their stable state references. There is no global Holder scan or listener-array comparison on every post.
-
-## Semantics and compatibility
-
-The bus implements the `IEventBus` registration overloads and lifecycle methods, retaining priority and insertion order, supported event inheritance, cancellation and predicate filtering, shutdown/start behavior, and exception-handler reporting. Phase-specific posting retains its permission check and phase listener arrays, and currently dispatches through a loop.
-
-Registration validates event classes and listener methods. Dispatch-time type checking is disabled, including when `checkTypesOnDispatch()` or `eventbus.checkTypesOnDispatch` is set.
-
-Compatibility is through `IEventBus`; mods that cast `NeoForge.EVENT_BUS` to the concrete `EventBus` class or depend on its internals may need adaptation. The replacement applies to `NeoForge.EVENT_BUS`.
-
-## Configuration
-
-No configuration is required. Optional JVM properties:
-
-| Property | Effect |
-|---|---|
-| `-Dfastevents.exclude=a.b,c.d` | Skip transformation for class names beginning with these package prefixes. |
-| `-Dfastevents.dump=true` | Attempt to write generated dispatcher class files to the working directory for inspection. |
-
-## Building
-
-Use JDK 21:
-
-```sh
-./gradlew build
-```
-
-The jar is written to `build/libs/`. For offline checks, prepare the local dependency jars listed in `tools/check.sh`, including `net.neoforged:bus:8.0.5`, and run:
-
-```sh
-FE_DEPS=/path/to/dependency-jars sh tools/check.sh
-```
-
-Set `NEOFORGE_UNIVERSAL` to a local NeoForge universal jar to include the real initialization-bytecode check. On Windows, `tools/build.ps1` uses dependencies from the local Gradle cache and is also available through `gradlew.bat harness`.
+Fast-Events replaces only `NeoForge.EVENT_BUS`. Mods that depend on the internals of NeoForge’s original `EventBus` may be incompatible. Please include your game log, mod versions and steps to reproduce when [reporting a problem](https://github.com/nutant233/Fast-Events/issues).

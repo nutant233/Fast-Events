@@ -38,18 +38,17 @@ public final class HolderCacheCheck {
         many.setAccessible(true);
         if (field.get(holder) != many.get(null)) throw new AssertionError("expected shared bus lookup");
         if (bus.state(A.class).snapshot != null) throw new AssertionError("premature snapshot");
-        verifyWarmup();
+        verifyWarmup(bus);
         int[] hits = {0};
         for (int i = 0; i < 129; i++) bus.addListener(A.class, event -> hits[0]++);
-        for (int i = 0; i < 101; i++) FastDispatch.post(bus, new A(), holder);
+        for (int i = 0; i < 101; i++) FastDispatch.post(new A(), holder);
         if (hits[0] != 129 * 101 || !bus.state(A.class).snapshot.generated || bus.state(A.class).snapshot.phases != null)
             throw new AssertionError("chunking or phase allocation");
         System.out.println("HOLDER CACHE CHECK PASSED: compact array, shared bus lookup, 129 listeners, concurrent population");
     }
     public static class Click extends Event implements ICancellableEvent {}
 
-    private static void verifyWarmup() {
-        var bus = (FastEventBus) FastEventBus.build(BusBuilder.builder());
+    private static void verifyWarmup(FastEventBus bus) {
         var holder = FastDispatch.holder();
         int[] hits = {0};
         bus.addListener(Click.class, e -> e.setCanceled(true));
@@ -66,7 +65,7 @@ public final class HolderCacheCheck {
         for (int round = 0; round < 4; round++) {
             for (int i = 0; i < 99; i++) bus.post(new Click());
             if (state.snapshot.generated) throw new AssertionError("early compilation");
-            FastDispatch.postFixed(bus, new Click(), holder);
+            FastDispatch.postFixed(new Click(), holder);
             if (bus.activeDispatchers != (round < 3 ? 1 : 0) || bus.generatedDispatchers != Math.min(3, round + 1))
                 throw new AssertionError("dispatcher counts at post 100");
             for (int i = 0; i < 100; i++) bus.post(new Click());

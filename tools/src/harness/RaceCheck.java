@@ -55,7 +55,7 @@ public final class RaceCheck {
                 while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                     final Class<? extends Event> type = types.get((int) ((count[0] + offset) % EVENT_CLASSES));
                     try {
-                        FastDispatch.post(bus, newEvent(type), holder);
+                        FastDispatch.post(newEvent(type), holder);
                     } catch (final Throwable throwable) {
                         FAILURES.add(throwable);
                         return;

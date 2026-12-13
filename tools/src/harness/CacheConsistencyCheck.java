@@ -20,21 +20,21 @@ public final class CacheConsistencyCheck {
     public static void main(String[] args) {
         IEventBus bus = io.github.nutant.fastevents.FastEventBus.build(BusBuilder.builder());
         FastDispatch.Holder empty = FastDispatch.holder();
-        FastDispatch.post(bus, new EmptyEvent(), empty);
+        FastDispatch.post(new EmptyEvent(), empty);
         int[] hits = {0};
         bus.addListener(EmptyEvent.class, e -> hits[0]++);
-        FastDispatch.post(bus, new EmptyEvent(), empty);
+        FastDispatch.post(new EmptyEvent(), empty);
         require(hits[0] == 1, "cached empty dispatcher must refresh after registration");
         FastDispatch.Holder staticHolder = FastDispatch.holder();
-        FastDispatch.post(bus, new StaticEvent(), staticHolder);
+        FastDispatch.post(new StaticEvent(), staticHolder);
         bus.register(Subscriber.class);
-        FastDispatch.post(bus, new StaticEvent(), staticHolder);
+        FastDispatch.post(new StaticEvent(), staticHolder);
         require(Subscriber.hits == 1, "Class target registration");
         bus.unregister(Subscriber.class);
-        FastDispatch.post(bus, new StaticEvent(), staticHolder);
+        FastDispatch.post(new StaticEvent(), staticHolder);
         require(Subscriber.hits == 1, "Class target removal");
         FastDispatch.Holder reentrant = FastDispatch.holder();
-        FastDispatch.post(bus, new ReentrantEvent(), reentrant);
+        FastDispatch.post(new ReentrantEvent(), reentrant);
         System.out.println("CACHE CONSISTENCY CHECK PASSED");
     }
 }

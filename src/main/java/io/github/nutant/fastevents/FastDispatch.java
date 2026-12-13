@@ -1,25 +1,31 @@
 package io.github.nutant.fastevents;
 
 import net.neoforged.bus.api.Event;
-import net.neoforged.bus.api.IEventBus;
 
-/** Call-site caches for the single NeoForge.EVENT_BUS instance. */
+/**
+ * Call-site caches for the single NeoForge.EVENT_BUS instance.
+ */
 public final class FastDispatch {
-    private FastDispatch() {}
-    public static Holder holder() { return new Holder(); }
 
-    public static <T extends Event> T post(IEventBus bus, T event, Holder holder) {
-        FastEventBus fast = (FastEventBus) bus;
-        if (fast.shutdown) return event;
-        return fast.dispatch(event, holder.state(fast, event.getClass()));
+    static FastEventBus BUS;
+
+    private FastDispatch() {
     }
 
-    public static <T extends Event> T postFixed(IEventBus bus, T event, Holder holder) {
-        FastEventBus fast = (FastEventBus) bus;
-        if (fast.shutdown) return event;
+    public static Holder holder() {
+        return new Holder();
+    }
+
+    public static <T extends Event> T post(T event, Holder holder) {
+        if (FastEventBus.shutdown) return event;
+        return FastEventBus.dispatch(event, holder.state(BUS, event.getClass()));
+    }
+
+    public static <T extends Event> T postFixed(T event, Holder holder) {
+        if (FastEventBus.shutdown) return event;
         FastEventBus.EventState state = (FastEventBus.EventState) holder.cache;
-        if (state == null) holder.cache = state = fast.state(event.getClass());
-        return fast.dispatch(event, state);
+        if (state == null) holder.cache = state = BUS.state(event.getClass());
+        return FastEventBus.dispatch(event, state);
     }
 
     public static final class Holder {

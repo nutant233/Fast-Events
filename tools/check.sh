@@ -7,7 +7,7 @@ DEPS=${FE_DEPS:-/tmp}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT HUP INT TERM
 CP=
-for jar in bus-8.0.5 asm asm-tree asm-analysis asm-util log4j-api loader-4.0.42 modlauncher-11.0.5 securejarhandler-3.0.8 annotations-13.0 typetools-0.6.3; do
+for jar in fastutil-8.5.12 bus-8.0.5 asm asm-tree asm-analysis asm-util log4j-api loader-4.0.42 modlauncher-11.0.5 securejarhandler-3.0.8 annotations-13.0 typetools-0.6.3; do
     test -f "$DEPS/$jar.jar" || { echo "Missing dependency: $DEPS/$jar.jar" >&2; exit 1; }
     CP="${CP:+$CP:}$DEPS/$jar.jar"
 done

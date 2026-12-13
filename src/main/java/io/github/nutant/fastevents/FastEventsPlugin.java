@@ -17,7 +17,9 @@ public final class FastEventsPlugin implements ILaunchPluginService {
     private static final EnumSet<Phase> HANDLE = EnumSet.of(Phase.AFTER);
     private static final EnumSet<Phase> SKIP = EnumSet.noneOf(Phase.class);
 
-    /** Internal-name prefixes that are left alone, from {@code -Dfastevents.exclude=a.b,c.d}. */
+    /**
+     * Internal-name prefixes that are left alone, from {@code -Dfastevents.exclude=a.b,c.d}.
+     */
     private static final String[] EXCLUDED = excluded();
 
     private static String[] excluded() {
@@ -56,7 +58,7 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         if (isEmpty) return SKIP;
         final String internalName = classType.getInternalName();
         if (internalName.indexOf('/') < 0) return SKIP;
-        if (EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
+        if (!PostCallRewriter.BUS_OWNER.equals(internalName) && EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
         return HANDLE;
     }
 
@@ -67,6 +69,6 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
         if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        return ComputeFlags.COMPUTE_MAXS;
+        return ComputeFlags.COMPUTE_FRAMES;
     }
 }

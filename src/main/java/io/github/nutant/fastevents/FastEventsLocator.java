@@ -1,7 +1,7 @@
 package io.github.nutant.fastevents;
 
-import cpw.mods.modlauncher.Launcher;
 import cpw.mods.modlauncher.LaunchPluginHandler;
+import cpw.mods.modlauncher.Launcher;
 import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
 import net.neoforged.neoforgespi.ILaunchContext;
 import net.neoforged.neoforgespi.locating.IDiscoveryPipeline;
@@ -10,8 +10,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.lang.reflect.Field;
-import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.Map;
 
 public final class FastEventsLocator implements IModFileCandidateLocator {
 

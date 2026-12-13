@@ -32,7 +32,7 @@ public final class Bench {
                 final boolean fast = which.endsWith("-holder") || which.endsWith("-fast");
                 time(which + ", 8 consumer listeners", n, () -> {
                     if (fast) {
-                        FastDispatch.post(bus, new BenchEvent(), holder);
+                        FastDispatch.post(new BenchEvent(), holder);
                     } else {
                         bus.post(new BenchEvent());
                     }
@@ -44,7 +44,7 @@ public final class Bench {
                 final boolean fast = which.endsWith("-holder") || which.endsWith("-fast");
                 time(which + ", 8 @SubscribeEvent", n, () -> {
                     if (fast) {
-                        FastDispatch.post(bus, new SubscribeEventHolder(), holder);
+                        FastDispatch.post(new SubscribeEventHolder(), holder);
                     } else {
                         bus.post(new SubscribeEventHolder());
                     }
@@ -65,11 +65,11 @@ public final class Bench {
                 final boolean sharedMode = "mixed-shared".equals(which);
                 time("mixed event classes per call site: " + which, n, () -> {
                     if (sharedMode) {
-                        FastDispatch.post(bus, new MixedA(), shared);
-                        FastDispatch.post(bus, new MixedB(), shared);
+                        FastDispatch.post(new MixedA(), shared);
+                        FastDispatch.post(new MixedB(), shared);
                     } else {
-                        FastDispatch.post(bus, new MixedA(), holderA);
-                        FastDispatch.post(bus, new MixedB(), holderB);
+                        FastDispatch.post(new MixedA(), holderA);
+                        FastDispatch.post(new MixedB(), holderB);
                     }
                 });
             }

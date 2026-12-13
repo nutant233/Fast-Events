@@ -3,7 +3,9 @@ package io.github.nutant.fastevents;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 
-/** The only construction site we replace is NeoForge's EVENT_BUS initializer. */
+/**
+ * The only construction site we replace is NeoForge's EVENT_BUS initializer.
+ */
 public final class NeoForgeBusRewriter {
     public static final String FACTORY = "io/github/nutant/fastevents/FastEventBus";
     private static final String BUILDER = "net/neoforged/bus/api/BusBuilder";

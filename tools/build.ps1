@@ -17,6 +17,7 @@ function Find-Jar([string]$group, [string]$artifact, [string]$version) {
 }
 
 $core = @(
+    (Find-Jar 'it.unimi.dsi' 'fastutil' '8.5.12'),
     (Find-Jar 'net.neoforged' 'bus' '8.0.5'),
     (Find-Jar 'cpw.mods' 'modlauncher' '11.0.5'),
     (Find-Jar 'net.neoforged.fancymodloader' 'loader' '4.0.42'),
@@ -30,7 +31,7 @@ $core = @(
 )
 # 运行时需要 bus 的传递依赖
 $runtime = @((Find-Jar 'net.jodah' 'typetools' '0.6.3'))
-$cp = ($core -join ';')
+$cp = (($core + $runtime) -join ';')
 $cpRun = (($core + $runtime) -join ';')
 Set-Content (Join-Path $PSScriptRoot 'cp.txt') $cp -Encoding ascii
 

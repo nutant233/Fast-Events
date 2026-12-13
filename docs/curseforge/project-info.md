@@ -1,54 +1,18 @@
-# CurseForge metadata
+# Fast-Events · CurseForge
 
-Everything needed to create the project and the two files. Copy the values verbatim; the long texts live in
-`description.html` (English) and `description.zh-CN.html` (Chinese).
+Minecraft 1.21.1 · NeoForge 21.1.169+ · Java 21
 
-## Project
+[English description](description.html) · [中文介绍](description.zh-CN.html) · [Icon](icon-400.png) · [Source](https://github.com/nutant233/Fast-Events) · [Issues](https://github.com/nutant233/Fast-Events/issues)
 
-| Field | Value |
-|---|---|
-| Project name | `Fast-Events` |
-| Slug | `fast-events` |
-| Category | Mods → **Optimization** (the category FPS/TPS mods use) |
-| License | GNU Lesser General Public License v3.0 (matches `LGPL 3.0` in the mod metadata) |
-| Source URL | `https://github.com/nutant233/Fast-Events` |
-| Issues URL | `https://github.com/nutant233/Fast-Events/issues` |
-| Support URL | `https://github.com/nutant233/Fast-Events/issues` |
-| Wiki | leave empty |
-| Icon | `icon-400.png` (400×400 PNG, transparent rounded corners) |
-| Summary | see below |
+## Summary
 
-Suggested search keywords, for the summary and the first paragraph: *event bus, event dispatch, performance,
-optimization, TPS, lag, Forge, NeoForge, tick, listener loop*.
+Fast-Events reduces the time NeoForge spends calling mods that listen for frequent game events, such as player ticks.
 
-## Summary (max 256 characters)
+Fast-Events 减少了 NeoForge 通知各个模组处理游戏事件的开销，尤其适合玩家 tick 这类频繁触发的事件。
 
-```
-Rewrites every event-bus post into a generated, fully inlined dispatcher: 8 listeners cost ~9 ns per post instead of ~50 ns (Forge 1.20.1) or ~31 ns (NeoForge 1.21.1). Drop-in, no config, no Mixin, and it speeds up every mod's event posts.
-```
+## Release archive
 
-239 characters — fits. The Chinese page can use:
-
-```
-把每次事件发布改写成生成的内联分发器：8 个监听器每次 post 从 ~50 ns（Forge 1.20.1）/~31 ns（NeoForge 1.21.1）降到 ~9 ns。丢进 mods 即用，无需配置，不用 Mixin，并且加速所有模组的事件发布。
-```
-
-## Files
-
-One jar per game version. They are the same mod, one branch of the source tree each.
-
-| File to upload | Display name | Game version | Mod loader | Release type |
-|---|---|---|---|---|
-| `fastevents-1.21-26.10.1.jar` | `Fast-Events 1.21-26.10.1 — NeoForge 1.21.1` | `1.21.1` | `NeoForge` | Release |
-| `fastevents-1.20-26.10.1.jar` | `Fast-Events 1.20-26.10.1 — Forge 1.20.1` | `1.20.1` | `Forge` | Release |
-| `fastevents-1.19-26.10.1.jar` | `Fast-Events 1.19-26.10.1 — Forge 1.19.2` | `1.19.2` | `Forge` | Release |
-| `fastevents-1.18-26.10.1.jar` | `Fast-Events 1.18-26.10.1 — Forge 1.18.2` | `1.18.2` | `Forge` | Release |
-| `fastevents-1.16-26.10.1.jar` | `Fast-Events 1.16-26.10.1 — Forge 1.16.5` | `1.16.5` | `Forge` | Release |
-
-Each jar's changelog is below. Select every file on the default / featured list; if CurseForge asks for a "primary"
-file, pick the 1.21.1 one (newest game version).
-
-The 1.16.5 jar is compiled to Java 8 bytecode, so it loads on the Java 8 that the vanilla launcher ships.
+The following notes and [chart](bench.png) belong to the earlier 26.10.1 release. See the [README](../../README.md) for current measurements.
 
 ## Changelog — 1.20-26.10.1 (Forge 1.20.1)
 
@@ -137,38 +101,3 @@ First CurseForge release for Minecraft 1.16.5 / Forge 36.x (`net.minecraftforge:
 * Measured (8 listeners, Java 8): `@SubscribeEvent` 92.5 → 15.4 ns, consumer listeners 34.7 → 12.5 ns,
   128 listeners 794 → 201 ns, 512 listeners 3465 → 493 ns per post.
 ```
-
-## Description
-
-Paste `description.html` into the description editor (English — recommended as the project's main description).
-
-`description.zh-CN.html` is a full Chinese translation. CurseForge has one description per project, so pick one, or
-append the Chinese sections at the end of the English page under a `中文` heading.
-
-The markup deliberately uses only `p`, `h2`, `h3`, `ul`, `ol`, `li`, `table`, `thead`, `tbody`, `tr`, `th`, `td`,
-`pre`, `code`, `strong`, `em` and `&mdash;`/`&times;` entities, no CSS and no `<style>` block, so CurseForge's sanitizer
-keeps all of it. If the editor has a source/HTML view, paste the file as is; if it is markdown-only, the same structure
-survives as HTML embedded in markdown.
-
-## Optional gallery image
-
-`bench.png` is a two-panel bar chart of the numbers (every version side by side on the left, the 1.20.1 listener-kind breakdown on the right, vanilla vs Fast-Events).
-Upload it as an image in the description where the "Numbers" section is, or into the project gallery. The 1.19.2,
-1.18.2 and 1.16.5 numbers are in the description's version table; `make-chart.ps1` regenerates the image if you want
-the older versions plotted too.
-
-## Icon
-
-`icon-400.png` is the upload target. `icon-128.png` and `icon-64.png` are the same artwork at smaller sizes, for the
-gallery and for checking legibility in the mod list. `make-icon.ps1` regenerates all three if you want to change
-colours or shapes — the design is a lightning bolt (one event) fanning out to three listeners, on a dark rounded
-square.
-
-## Publishing checklist
-
-1. Create the project with the values above, upload `icon-400.png`.
-2. Paste `description.html`, set source/issues URLs, choose the LGPL 3.0 license.
-3. Upload all five jars with the game version / loader / changelog from the table above.
-4. Add a `LICENSE` file (LGPL-3.0 text) to the repository — the mod metadata declares LGPL 3.0 but the source tree does
-   not ship the license text yet, and CurseForge reviewers follow that link.
-5. Check the rendered page: tables, the two `pre` blocks and the entities should survive the editor round trip.
