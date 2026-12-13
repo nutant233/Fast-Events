@@ -16,6 +16,52 @@ Fast-Events 利用的就是这一点。前 99 次照常遍历列表。如果监�
 
 模组随时可以添加或移除监听器，下一次就按新列表执行。要是同一种事件在一分钟内有三次刚生成的代码又因列表变动而失效，Fast-Events 就不再给它生成代码，直到下次启动。
 
+### 生成的代码长什么样？
+
+普通循环里的 `listener.invoke(event)` 要轮流调用不同的监听器。Fast-Events 用 ASM 把循环展开。以两个回调为例，生成的代码里有两条独立的调用指令。
+
+```java
+f0.accept(event);
+f1.accept(event);
+```
+
+`f0` 和 `f1` 都是 `final` 字段。只要这份分发器还在使用，每一行调用的都是同一个回调，HotSpot 就有机会把它分别内联到对应的位置。
+
+<details>
+<summary>展开查看 Gen0 的 Java 等价代码</summary>
+
+这段 Java 代码根据 26.12.2 实际导出的 `Gen0` 字节码整理。这个例子里，两个监听器都通过 `addListener` 注册，事件不可取消。`Failure` 里的 0 和 1 是监听器在列表中的位置，方便出错时找到对应的回调。
+
+```java
+public final class Gen0 implements Dispatcher {
+    private final Consumer f0;
+    private final Consumer f1;
+
+    public Gen0(Object[] targets) {
+        f0 = (Consumer) targets[0];
+        f1 = (Consumer) targets[1];
+    }
+
+    @Override
+    public void dispatch(Event event) {
+        try {
+            f0.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 0);
+        }
+        try {
+            f1.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 1);
+        }
+    }
+}
+```
+
+想看自己整合包里生成的类，可以在启动器的 JVM 参数中加入 `-Dfastevents.dump=true`。分发器生成后，游戏工作目录里会出现 `io.github.nutant.fastevents.Gen0.class` 等文件。 [查看生成器源码](src/main/java/io/github/nutant/fastevents/DispatchGen.java)
+
+</details>
+
 ## 性能测试
 
 每次发出一个事件，让八个监听器各做一次计数。下表是完成这八次通知的总耗时，单位为纳秒。

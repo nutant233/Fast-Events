@@ -16,6 +16,52 @@ Fast-Events walks the list for the first 99 posts. If the list stays the same, o
 
 When a mod adds or removes a listener, the next post uses the updated list. This works even if the mod saved a reference to `NeoForge.EVENT_BUS` earlier. If changes invalidate generated code three times in a minute, Fast-Events uses the loop for that event type until the game or server restarts.
 
+### What does the generated code look like?
+
+In a loop, the same `listener.invoke(event)` instruction calls a different listener on each iteration. Fast-Events uses ASM to give each callback its own instruction. With two callbacks, the core of the generated method looks like this.
+
+```java
+f0.accept(event);
+f1.accept(event);
+```
+
+`f0` and `f1` are final fields. Each line keeps calling the same callback for the lifetime of the dispatcher, giving HotSpot a chance to inline each one independently.
+
+<details>
+<summary>Show the Java equivalent of Gen0</summary>
+
+This example follows the bytecode dumped from version 26.12.2. Here, two listeners registered with `addListener` handle a non-cancellable event. The 0 and 1 in `Failure` identify the listener that threw the exception.
+
+```java
+public final class Gen0 implements Dispatcher {
+    private final Consumer f0;
+    private final Consumer f1;
+
+    public Gen0(Object[] targets) {
+        f0 = (Consumer) targets[0];
+        f1 = (Consumer) targets[1];
+    }
+
+    @Override
+    public void dispatch(Event event) {
+        try {
+            f0.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 0);
+        }
+        try {
+            f1.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 1);
+        }
+    }
+}
+```
+
+To inspect the classes generated in your own pack, add `-Dfastevents.dump=true` to the JVM arguments. Look for files such as `io.github.nutant.fastevents.Gen0.class` in the game’s working directory after a dispatcher is generated. [View the generator](src/main/java/io/github/nutant/fastevents/DispatchGen.java)
+
+</details>
+
 ## Performance
 
 Each listener increments a counter. Times are in nanoseconds for one event reaching all eight listeners.
