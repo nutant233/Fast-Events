@@ -35,6 +35,7 @@ function Find-Java8 {
 }
 
 $jars = @(
+    (Find-Jar 'it.unimi.dsi' 'fastutil' '8.3.1'),
     (Find-Jar 'net.minecraftforge' 'eventbus' '4.0.0'),
     (Find-Jar 'cpw.mods' 'modlauncher' '8.1.3'),
     (Find-Jar 'org.apache.logging.log4j' 'log4j-api' '2.15.0'),
@@ -52,11 +53,10 @@ $out = Join-Path $PSScriptRoot 'out'
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $out | Out-Null
 
-# 1) main sources: Java 8 bytecode. -source/-target instead of --release, because --release 8 hides
-#    sun.misc.Unsafe and the field offsets it provides are on the hot path.
+# 1) main sources: Java 8 bytecode.
 $main = @(Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 Write-Host "compiling $($main.Count) main sources (java 8 bytecode, eventbus 4.0.0) ..."
-& javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp $cp -d $out $main
+& javac --release 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp $cp -d $out $main
 if ($LASTEXITCODE -ne 0) { throw "javac (main) failed" }
 
 # 2) harness: Java 17, development only, compiled against the main classes
@@ -69,7 +69,7 @@ Write-Host "compiling $($harness.Count) harness sources (--release 17) ..."
 if ($LASTEXITCODE -ne 0) { throw "javac (harness) failed" }
 
 Write-Host "running harness (eventbus 4.0.0) ..."
-& java -cp "$cp;$out;$harnessOut" harness.Harness
+& java -cp "$cp;$out;$harnessOut" harness.Harness @args
 $rc1 = $LASTEXITCODE
 
 Write-Host ""
@@ -78,14 +78,12 @@ Write-Host "running harness (eventbus 4.0.0, -Deventbus.namelisteners=true) ..."
 $rc2 = $LASTEXITCODE
 
 Write-Host ""
-Write-Host "running concurrency check (posts from several threads while registrations clear the cache) ..."
+Write-Host "running concurrency check (posts from several threads during listener changes) ..."
 & java -cp "$cp;$out;$harnessOut" harness.RaceCheck
 $rc4 = $LASTEXITCODE
 
-foreach ($flags in @(@(), @('-Dfastevents.audit=true'), @('-Dfastevents.audit=true', '-Dfastevents.diag=true'))) {
-    & java @flags -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.CacheConsistencyCheck
-    $rc4 = $rc4 -bor $LASTEXITCODE
-}
+& java '-Deventbus.checkTypesOnDispatch=true' -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.CacheConsistencyCheck
+$rc4 = $rc4 -bor $LASTEXITCODE
 & java -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.WrappedDispatchCheck
 $rc4 = $rc4 -bor $LASTEXITCODE
 & java '-Deventbus.namelisteners=true' -cp "$cp;$out;$harnessOut" io.github.nutant.fastevents.WrappedDispatchCheck
@@ -101,14 +99,14 @@ if ($java8) {
     $smoke = @(Get-ChildItem (Join-Path $PSScriptRoot 'src8') -Recurse -Filter *.java | Where-Object { $_.FullName -notmatch '\\probe\\' } | ForEach-Object { $_.FullName })
     Write-Host ""
     Write-Host "compiling $($smoke.Count) smoke sources (java 8) ..."
-    & javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp "$cp;$out" -d $smokeOut $smoke (Join-Path $PSScriptRoot 'src\net\minecraftforge\common\MinecraftForge.java')
+    & javac --release 8 -encoding UTF-8 -nowarn -Xlint:-options -proc:none -cp "$cp;$out" -d $smokeOut $smoke (Join-Path $PSScriptRoot 'src\net\minecraftforge\common\MinecraftForge.java')
     if ($LASTEXITCODE -ne 0) { throw "javac (smoke) failed" }
     # probe class for the class loader check: compiled but deliberately NOT on the runtime classpath
     $probeOut = Join-Path $PSScriptRoot 'probe-out'
     Remove-Item $probeOut -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory $probeOut | Out-Null
     $probe = @(Get-ChildItem (Join-Path $PSScriptRoot 'src8') -Recurse -Filter Probe.java | ForEach-Object { $_.FullName })
-    & javac -source 8 -target 8 -encoding UTF-8 -nowarn -Xlint:-options -d $probeOut $probe
+    & javac --release 8 -encoding UTF-8 -nowarn -Xlint:-options -d $probeOut $probe
     if ($LASTEXITCODE -ne 0) { throw "javac (probe) failed" }
 
     Write-Host "running smoke on Java 8 ($java8) ..."

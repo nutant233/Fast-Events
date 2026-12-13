@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.nutant'
-version = '1.16-26.12.1'
+version = '1.16-26.12.2'
 
 base {
     archivesName = 'fastevents'
@@ -14,11 +14,12 @@ java {
         languageVersion = JavaLanguageVersion.of(17)
     }
     // 1.16.5 runs on Java 8, so the shipped bytecode has to be 52.0.
-    // -source/-target instead of --release: sun.misc.Unsafe is not part of the --release 8 API surface,
-    // and the offsets it reads are on the hot path (reflection there would cost more than the mod saves).
-    // tools/build.ps1 runs the same sources on a real Java 8 runtime to prove nothing newer leaked in.
     sourceCompatibility = JavaVersion.VERSION_1_8
     targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
 }
 
 
@@ -29,6 +30,7 @@ repositories {
 
 // Runtime-provided dependencies must not be bundled in the jar.
 dependencies {
+    compileOnly 'it.unimi.dsi:fastutil:8.3.1'
     compileOnly 'net.minecraftforge:eventbus:4.0.0'
     compileOnly('net.minecraftforge:forgespi:3.2.0') { transitive = false }
     compileOnly 'cpw.mods:modlauncher:8.1.3'

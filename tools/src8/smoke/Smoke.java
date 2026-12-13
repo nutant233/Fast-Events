@@ -26,6 +26,7 @@ import java.util.jar.JarOutputStream;
 
 public final class Smoke {
 
+    private static final boolean SKIP_BENCH = "1".equals(System.getenv("FASTEVENTS_SKIP_BENCH"));
     private static int failures;
     static long sink;
 
@@ -33,52 +34,55 @@ public final class Smoke {
     }
 
     public static void main(final String[] args) throws Exception {
-        final IEventBus bus = net.minecraftforge.common.MinecraftForge.EVENT_BUS;
+        final IEventBus bus = io.github.nutant.fastevents.FastEventBus.build(net.minecraftforge.eventbus.api.BusBuilder.builder());
 
         final int[] hits = {0};
         for (int i = 0; i < 8; i++) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, Plain.class, e -> hits[0]++);
+            bus.addListener(EventPriority.NORMAL, false, Plain.class, e -> hits[0]++);
         }
-        FastDispatch.post(bus, new Plain(), FastDispatch.holder());
+        FastDispatch.post(new Plain(), FastDispatch.holder());
         check(hits[0] == 8, "8 consumer listeners dispatch, got " + hits[0]);
 
         final List<String> order = new ArrayList<String>();
-        FastDispatch.addListener(bus, EventPriority.HIGH, false, Ordered.class, e -> order.add("high"));
-        FastDispatch.addListener(bus, EventPriority.LOW, false, Ordered.class, e -> order.add("low"));
-        FastDispatch.addListener(bus, EventPriority.NORMAL, false, Ordered.class, e -> order.add("normal"));
-        FastDispatch.post(bus, new Ordered(), FastDispatch.holder());
+        bus.addListener(EventPriority.HIGH, false, Ordered.class, e -> order.add("high"));
+        bus.addListener(EventPriority.LOW, false, Ordered.class, e -> order.add("low"));
+        bus.addListener(EventPriority.NORMAL, false, Ordered.class, e -> order.add("normal"));
+        FastDispatch.post(new Ordered(), FastDispatch.holder());
         check(order.equals(Arrays.asList("high", "normal", "low")), "priority order, got " + order);
 
         final int[] cancelledHits = {0};
-        FastDispatch.addListener(bus, EventPriority.NORMAL, false, Cancellable.class, e -> cancelledHits[0]++);
+        bus.addListener(EventPriority.NORMAL, false, Cancellable.class, e -> cancelledHits[0]++);
         final Cancellable cancelled = new Cancellable();
         cancelled.setCanceled(true);
-        check(FastDispatch.post(bus, cancelled, FastDispatch.holder()), "cancelled post returns true");
+        check(FastDispatch.post(cancelled, FastDispatch.holder()), "cancelled post returns true");
         check(cancelledHits[0] == 0, "cancelled event skips normal listeners, got " + cancelledHits[0]);
 
         final int[] lateHits = {0};
-        FastDispatch.post(bus, new LateJoin(), FastDispatch.holder());
-        FastDispatch.addListener(bus, EventPriority.NORMAL, false, LateJoin.class, e -> lateHits[0]++);
-        FastDispatch.post(bus, new LateJoin(), FastDispatch.holder());
+        FastDispatch.post(new LateJoin(), FastDispatch.holder());
+        bus.addListener(EventPriority.NORMAL, false, LateJoin.class, e -> lateHits[0]++);
+        FastDispatch.post(new LateJoin(), FastDispatch.holder());
         check(lateHits[0] == 1, "listener registered after the first dispatch fires, got " + lateHits[0]);
 
-        check(FastDispatch.hasListeners(bus, Plain.class, null), "null holder guard stays conservative");
+        FastDispatch.Holder fixed = FastDispatch.holder();
+        for (int i = 0; i < 100; i++) FastDispatch.postFixed(new Plain(), fixed);
+        check(hits[0] == 808 && ((io.github.nutant.fastevents.FastEventBus) bus).activeDispatchers() == 1,
+                "Java 8 generated dispatcher executes");
         final int before = hits[0];
-        FastDispatch.post(bus, new Plain(), null);
+        FastDispatch.post(new Plain(), null);
         check(hits[0] == before + 8, "null holder falls back to the vanilla post");
 
         final IEventBus privateBus = new net.minecraftforge.eventbus.EventBus(
                 net.minecraftforge.eventbus.api.BusBuilder.builder());
         final int[] privateHits = {0};
         privateBus.addListener(EventPriority.NORMAL, false, Plain.class, e -> privateHits[0]++);
-        FastDispatch.post(privateBus, new Plain(), FastDispatch.holder());
+        privateBus.post(new Plain());
         check(privateHits[0] == 1, "a private bus keeps its own listeners, got " + privateHits[0]);
 
         loaderMechanism();
 
         System.out.println();
-        System.out.println("Java " + System.getProperty("java.version")
-                + ", one thread, ns per post, 8 listeners unless stated");
+        System.out.println("Java " + System.getProperty("java.version"));
+        if (!SKIP_BENCH) System.out.println("one thread, ns per post, 8 listeners unless stated");
         consumers(bus);
         subscribers(bus);
         wide(bus, 128, 60_000);
@@ -157,56 +161,59 @@ public final class Smoke {
     }
 
     private static void consumers(final IEventBus bus) {
+        final IEventBus vanilla = net.minecraftforge.eventbus.api.BusBuilder.builder().build();
         final int[] vanillaHits = {0};
         for (int i = 0; i < 8; i++) {
-            bus.addListener(EventPriority.NORMAL, false, ConsumerV.class, e -> vanillaHits[0]++);
+            vanilla.addListener(EventPriority.NORMAL, false, ConsumerV.class, e -> vanillaHits[0]++);
         }
         final int[] fastHits = {0};
         for (int i = 0; i < 8; i++) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, ConsumerF.class, e -> fastHits[0]++);
+            bus.addListener(EventPriority.NORMAL, false, ConsumerF.class, e -> fastHits[0]++);
         }
         final FastDispatch.Holder holder = FastDispatch.holder();
         report("addListener(consumer)", 200_000, 500_000,
                 run(500_000, 200_000, new Runnable() {
                     @Override
                     public void run() {
-                        bus.post(new ConsumerV());
+                        vanilla.post(new ConsumerV());
                     }
                 }),
                 run(500_000, 200_000, new Runnable() {
                     @Override
                     public void run() {
-                        FastDispatch.post(bus, new ConsumerF(), holder);
+                        FastDispatch.post(new ConsumerF(), holder);
                     }
                 }));
         check(vanillaHits[0] == fastHits[0], "both paths dispatched the same number of events");
     }
 
     private static void subscribers(final IEventBus bus) {
-        bus.register(new SubscriberV());
+        final IEventBus vanilla = net.minecraftforge.eventbus.api.BusBuilder.builder().build();
+        vanilla.register(new SubscriberV());
         bus.register(new SubscriberF());
         final FastDispatch.Holder holder = FastDispatch.holder();
         report("@SubscribeEvent", 200_000, 500_000,
                 run(500_000, 200_000, new Runnable() {
                     @Override
                     public void run() {
-                        bus.post(new SubV());
+                        vanilla.post(new SubV());
                     }
                 }),
                 run(500_000, 200_000, new Runnable() {
                     @Override
                     public void run() {
-                        FastDispatch.post(bus, new SubF(), holder);
+                        FastDispatch.post(new SubF(), holder);
                     }
                 }));
     }
 
     private static void wide(final IEventBus bus, final int count, final int iterations) {
+        final IEventBus vanilla = net.minecraftforge.eventbus.api.BusBuilder.builder().build();
         for (int i = 0; i < count; i++) {
-            bus.addListener(EventPriority.NORMAL, false, WideV.class, e -> sink += 1);
+            vanilla.addListener(EventPriority.NORMAL, false, WideV.class, e -> sink += 1);
         }
         for (int i = 0; i < count; i++) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, WideF.class, e -> sink += 1);
+            bus.addListener(EventPriority.NORMAL, false, WideF.class, e -> sink += 1);
         }
         final FastDispatch.Holder holder = FastDispatch.holder();
         final int warmup = 20_000;
@@ -214,24 +221,30 @@ public final class Smoke {
                 run(iterations, warmup, new Runnable() {
                     @Override
                     public void run() {
-                        bus.post(new WideV());
+                        vanilla.post(new WideV());
                     }
                 }),
                 run(iterations, warmup, new Runnable() {
                     @Override
                     public void run() {
-                        FastDispatch.post(bus, new WideF(), holder);
+                        FastDispatch.post(new WideF(), holder);
                     }
                 }));
     }
 
     private static void report(final String label, final int warmup, final int iterations,
                                final long vanilla, final long fast) {
+        if (SKIP_BENCH) return;
         System.out.println(String.format("%-22s vanilla %9.1f ns   Fast-Events %8.1f ns   (%d warmup, %d iterations)",
                 label, vanilla / (double) iterations, fast / (double) iterations, warmup, iterations));
     }
 
     private static long run(final int iterations, final int warmup, final Runnable body) {
+        if (SKIP_BENCH) {
+            // Exercise generation and one subsequent dispatch, without timing either path.
+            for (int i = 0; i < 101; i++) body.run();
+            return 0;
+        }
         for (int i = 0; i < warmup; i++) {
             body.run();
         }

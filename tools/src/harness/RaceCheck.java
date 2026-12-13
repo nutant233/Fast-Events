@@ -5,7 +5,7 @@
 package harness;
 
 import io.github.nutant.fastevents.FastDispatch;
-import net.minecraftforge.common.MinecraftForge;
+import io.github.nutant.fastevents.FastEventBus;
 import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -25,7 +25,7 @@ public final class RaceCheck {
     }
 
     public static void main(final String[] args) throws Exception {
-        final IEventBus bus = MinecraftForge.EVENT_BUS;
+        final IEventBus bus = FastEventBus.build(net.minecraftforge.eventbus.api.BusBuilder.builder());
         final List<Class<? extends Event>> types = new ArrayList<>();
         types.add(RaceEvent0.class);
         types.add(RaceEvent1.class);
@@ -36,7 +36,7 @@ public final class RaceCheck {
 
         // one listener per class, asserting it only ever sees its own event class
         for (final Class<? extends Event> type : types) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, type, event -> {
+            bus.addListener(EventPriority.NORMAL, false, type, event -> {
                 if (event.getClass() != type) {
                     FAILURES.add(new IllegalStateException("listener for " + type.getSimpleName()
                             + " received " + event.getClass().getSimpleName()));
@@ -55,7 +55,7 @@ public final class RaceCheck {
                 while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                     final Class<? extends Event> type = types.get((int) ((count[0] + offset) % EVENT_CLASSES));
                     try {
-                        FastDispatch.post(bus, newEvent(type), holder);
+                        FastDispatch.post(newEvent(type), holder);
                     } catch (final Throwable throwable) {
                         FAILURES.add(throwable);
                         return;
@@ -65,11 +65,13 @@ public final class RaceCheck {
             }, "poster-" + i);
         }
 
-        // a listener registration from another thread clears every cached binding, which is what races
+        // Mutate one class while all six share a megamorphic Holder.
+        java.util.function.Consumer<RaceEvent0> extra = e -> {};
         final Thread registrar = new Thread(() -> {
             while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                 try {
-                    FastDispatch.invalidate();
+                    bus.addListener(EventPriority.NORMAL, false, RaceEvent0.class, extra);
+                    bus.unregister(extra);
                 } catch (final Throwable throwable) {
                     FAILURES.add(throwable);
                     return;

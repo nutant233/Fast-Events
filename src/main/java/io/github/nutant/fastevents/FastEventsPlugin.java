@@ -17,7 +17,6 @@ public final class FastEventsPlugin implements ILaunchPluginService {
 
     private static final Logger LOGGER = LogManager.getLogger("FastEvents");
 
-
     private static final EnumSet<Phase> HANDLE = EnumSet.of(Phase.AFTER);
     private static final EnumSet<Phase> SKIP = EnumSet.noneOf(Phase.class);
 
@@ -117,7 +116,7 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         if (isEmpty) return SKIP;
         final String internalName = classType.getInternalName();
         if (internalName.indexOf('/') < 0) return SKIP;
-        if (EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
+        if (!PostCallRewriter.BUS_OWNER.equals(internalName) && EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
         return HANDLE;
     }
 
@@ -127,10 +126,12 @@ public final class FastEventsPlugin implements ILaunchPluginService {
             // rewriting without a reachable dispatch helper would crash the game with NoClassDefFoundError
             return ComputeFlags.NO_REWRITE;
         }
+        if (ForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
         if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
         if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        return rewriter.guardSites > 0 ? ComputeFlags.COMPUTE_FRAMES : ComputeFlags.COMPUTE_MAXS;
+        // Removing the bus receiver also changes frames inside branching event arguments.
+        return ComputeFlags.COMPUTE_FRAMES;
     }
 }

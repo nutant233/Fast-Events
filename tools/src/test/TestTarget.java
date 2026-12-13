@@ -14,6 +14,15 @@ public final class TestTarget {
         return MinecraftForge.EVENT_BUS.post(new FooEvent(1));
     }
 
+    public static boolean postBranch(boolean flag) {
+        return MinecraftForge.EVENT_BUS.post(new FooEvent(flag ? 1 : 2));
+    }
+
+    public static boolean postWrappedBranch(boolean flag) {
+        return MinecraftForge.EVENT_BUS.post(new FooEvent(flag ? 3 : 4),
+                net.minecraftforge.eventbus.api.IEventListener::invoke);
+    }
+
     public static boolean postFromLocal(final Event event) {
         return MinecraftForge.EVENT_BUS.post(event);
     }
