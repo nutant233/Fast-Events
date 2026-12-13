@@ -1,7 +1,7 @@
 // Reproduces the Login Protection (1.19.2) pattern against this mod, to find out which of the two
 // registration styles it uses still works:
 //   * four @SubscribeEvent handler objects registered with IEventBus.register(Object)
-//   * three static-method consumers registered with IEventBus.addListener(Consumer)  (a rewritten call site)
+//   * three static-method consumers registered with IEventBus.addListener(Consumer)
 // and then replays its state machine: join -> JOINING, key input -> updateState -> ACTIVE, damage while JOINING
 // is cancelled while damage afterwards is not.
 package harness;
@@ -35,9 +35,9 @@ public final class LpScenario {
     public static void main(final String[] args) {
         final IEventBus bus = MinecraftForge.EVENT_BUS;
 
-        // Proxy() constructor: addListener(Consumer) call sites (rewritten by this mod)
-        FastDispatch.addListener(bus, LpScenario::serverStarted);
-        FastDispatch.addListener(bus, LpScenario::serverStopping);
+        // Proxy() constructor: addListener(Consumer) call sites
+        bus.addListener(LpScenario::serverStarted);
+        bus.addListener(LpScenario::serverStopping);
         // Proxy() constructor: register(Object) call sites (not rewritten)
         bus.register(new Handlers());
 
@@ -79,7 +79,7 @@ public final class LpScenario {
     }
 
     private static void post(final Event event) {
-        FastDispatch.post(MinecraftForge.EVENT_BUS, event, FastDispatch.holder());
+        FastDispatch.post(event, FastDispatch.holder());
     }
 
     private static void check(final boolean condition, final String message) {
@@ -91,7 +91,7 @@ public final class LpScenario {
         }
     }
 
-    // Proxy::serverStarted / Proxy::serverStopping, as registered by a rewritten addListener call site
+    // Proxy::serverStarted / Proxy::serverStopping, registered through addListener
     static void serverStarted(final ServerStarted event) {
         states.clear();
         server = event.getServer();

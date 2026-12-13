@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.nutant'
-version = '1.19-26.12.1'
+version = '1.19-26.12.2'
 
 base {
     archivesName = 'fastevents'
@@ -23,6 +23,7 @@ repositories {
 
 // 全部 compileOnly：这些类在启动器/游戏运行时都已经存在，jar 里不能打包它们
 dependencies {
+    compileOnly 'it.unimi.dsi:fastutil:8.5.6'
     compileOnly 'net.minecraftforge:eventbus:6.0.3'
     compileOnly('net.minecraftforge:forgespi:6.0.0') { transitive = false }
     compileOnly 'cpw.mods:modlauncher:10.0.8'

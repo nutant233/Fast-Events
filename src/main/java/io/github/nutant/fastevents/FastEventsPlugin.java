@@ -57,16 +57,18 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         if (isEmpty) return SKIP;
         final String internalName = classType.getInternalName();
         if (internalName.indexOf('/') < 0) return SKIP;
-        if (EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
+        if (!PostCallRewriter.BUS_OWNER.equals(internalName) && EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
         return HANDLE;
     }
 
     @Override
     public int processClassWithFlags(final Phase phase, final ClassNode classNode, final Type classType, final String reason) {
+        if (ForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
         if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
         if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        return rewriter.guardSites > 0 ? ComputeFlags.COMPUTE_FRAMES : ComputeFlags.COMPUTE_MAXS;
+        // Branches inside constructor arguments used to carry the bus receiver on the stack.
+        return ComputeFlags.COMPUTE_FRAMES;
     }
 }
