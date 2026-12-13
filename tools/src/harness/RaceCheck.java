@@ -36,7 +36,8 @@ public final class RaceCheck {
 
         // one listener per class, asserting it only ever sees its own event class
         for (final Class<? extends Event> type : types) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, type, event -> {
+            bus.addListener(EventPriority.NORMAL, false, type, event -> {
+                ((RaceEvent) event).deliveries++;
                 if (event.getClass() != type) {
                     FAILURES.add(new IllegalStateException("listener for " + type.getSimpleName()
                             + " received " + event.getClass().getSimpleName()));
@@ -55,7 +56,9 @@ public final class RaceCheck {
                 while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                     final Class<? extends Event> type = types.get((int) ((count[0] + offset) % EVENT_CLASSES));
                     try {
-                        FastDispatch.post(bus, newEvent(type), holder);
+                        final RaceEvent event = (RaceEvent) newEvent(type);
+                        FastDispatch.post(event, holder);
+                        if (event.deliveries != 1) throw new AssertionError("deliveries: " + event.deliveries);
                     } catch (final Throwable throwable) {
                         FAILURES.add(throwable);
                         return;
@@ -65,11 +68,13 @@ public final class RaceCheck {
             }, "poster-" + i);
         }
 
-        // a listener registration from another thread clears every cached binding, which is what races
+        // Invalidate one event while the same holder also posts five unrelated types.
         final Thread registrar = new Thread(() -> {
             while (System.nanoTime() < deadline && FAILURES.isEmpty()) {
                 try {
-                    FastDispatch.invalidate();
+                    final java.util.function.Consumer<RaceEvent0> extra = e -> {};
+                    bus.addListener(EventPriority.NORMAL, false, RaceEvent0.class, extra);
+                    bus.unregister(extra);
                 } catch (final Throwable throwable) {
                     FAILURES.add(throwable);
                     return;
@@ -111,21 +116,25 @@ public final class RaceCheck {
         }
     }
 
-    public static class RaceEvent0 extends Event {
+    public static class RaceEvent extends Event {
+        int deliveries;
     }
 
-    public static class RaceEvent1 extends Event {
+    public static class RaceEvent0 extends RaceEvent {
     }
 
-    public static class RaceEvent2 extends Event {
+    public static class RaceEvent1 extends RaceEvent {
     }
 
-    public static class RaceEvent3 extends Event {
+    public static class RaceEvent2 extends RaceEvent {
     }
 
-    public static class RaceEvent4 extends Event {
+    public static class RaceEvent3 extends RaceEvent {
     }
 
-    public static class RaceEvent5 extends Event {
+    public static class RaceEvent4 extends RaceEvent {
+    }
+
+    public static class RaceEvent5 extends RaceEvent {
     }
 }

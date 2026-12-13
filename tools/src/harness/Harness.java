@@ -36,49 +36,25 @@ public final class Harness {
         System.out.println("=== 改写前: test.TestTarget#postNew ===");
         dump(before, "postNew");
 
-        final int originalMaxStack = maxStack(before, "postNew");
         final PostCallRewriter rewriter = new PostCallRewriter();
-        check(rewriter.rewrite(before) == 9, "应改写 6 个 post + 1 个 addListener + 1 个 addGenericListener + 1 个 unregister，实际 "
-                + (rewriter.postSites + rewriter.hookSites));
-
-        check(rewriter.guardSites == 3, "应有 2 个调用点插 guard，实际 " + rewriter.guardSites);
+        check(rewriter.rewrite(before) == 6, "only the six global posts are rewritten");
         final byte[] transformed = write(before);
         final ClassNode after = parse(transformed);
-
-        System.out.println();
-        System.out.println("=== 改写后: test.TestTarget#postNew ===");
-        dump(after, "postNew");
-
-                System.out.println("  [dbg] post=" + count(after, "post", "io/github/nutant/fastevents/FastDispatch")
-                + " postVoid=" + count(after, "postVoid", "io/github/nutant/fastevents/FastDispatch")
-                + " postWrapped=" + count(after, "postWrapped", "io/github/nutant/fastevents/FastDispatch"));
-        check(count(after, "postDynamic", "io/github/nutant/fastevents/FastDispatch") == 0, "不应再使用 postDynamic");
-        check(count(after, "post", "io/github/nutant/fastevents/FastDispatch")
-                        + count(after, "postVoid", "io/github/nutant/fastevents/FastDispatch") == 5,
-                "Forge 总线上的 5 个 post 应改写为 post/postVoid");
-        check(count(after, "post", "net/minecraftforge/eventbus/api/IEventBus") == 2, "接收者未验证的 post 应保持原生 2 次");
-        check(count(after, "postWrapped", "io/github/nutant/fastevents/FastDispatch") == 1,
-                "post(Event, IEventBusInvokeDispatcher) 应被改写 1 次");
-        check(count(after, "bump", "io/github/nutant/fastevents/FastDispatch") == 0, "不应再插入 bump");
-        check(count(after, "addListener", "io/github/nutant/fastevents/FastDispatch") == 1, "只有全局 Forge 总线 addListener 应改写");
-        check(count(after, "register", "io/github/nutant/fastevents/FastDispatch") == 0, "参数总线 register 应保持原生");
-        check(count(after, "addGenericListener", "io/github/nutant/fastevents/FastDispatch") == 1,
-                "addGenericListener 应被改写 1 次");
-        check(count(after, "unregister", "io/github/nutant/fastevents/FastDispatch") == 1, "unregister 应被改写 1 次");
-        check(count(after, "addListener", "net/minecraftforge/eventbus/api/IEventBus") == 1, "参数总线 addListener 应保持原生");
-        check(count(after, "register", "net/minecraftforge/eventbus/api/IEventBus") == 1, "参数总线 register 应保留");
-        check(count(after, "addGenericListener", "net/minecraftforge/eventbus/api/IEventBus") == 0,
-                "IEventBus.addGenericListener 应清零");
-        check(maxStack(after, "postNew") >= originalMaxStack, "postNew 的 maxStack 不应变小");
+        check(count(after, "postFixed", PostCallRewriter.HELPER) == 3, "three fixed posts");
+        check(count(after, "post", PostCallRewriter.HELPER) == 2, "two dynamic posts");
+        check(count(after, "postWrapped", PostCallRewriter.HELPER) == 1, "wrapped post");
+        check(count(after, "post", PostCallRewriter.EVENTBUS) == 2, "unknown receivers keep their posts");
+        for (String method : new String[]{"register", "unregister", "addListener", "addGenericListener"}) {
+            check(count(after, method, PostCallRewriter.HELPER) == 0, "no hook for " + method);
+            check(count(after, method, PostCallRewriter.EVENTBUS) > 0, "interface call retained: " + method);
+        }
         check(holderFields(after) == 6, "应注入 6 个 Holder 字段，实际 " + holderFields(after));
         check(count(after, "holder", "io/github/nutant/fastevents/FastDispatch") == 6, "clinit 应初始化 6 个 Holder");
 
         final ClassNode second = parse(transformed);
         final int secondChanged = new PostCallRewriter().rewrite(second);
         check(secondChanged == 0, "第二次改写不应再改动字节码，实际 " + secondChanged);
-        check(count(second, "holder", "io/github/nutant/fastevents/FastDispatch") == 12,
-                "第二次改写也应重放 clinit 初始化（mixin 可能丢掉第一趟的 clinit），实际 "
-                        + count(second, "holder", "io/github/nutant/fastevents/FastDispatch"));
+        check(count(second, "holder", PostCallRewriter.HELPER) == 6, "Holder initialization not repeated");
         boolean twiceOk = true;
         String twiceError = "";
         try {
@@ -93,6 +69,46 @@ public final class Harness {
         final Class<?> target = define("test.TestTarget", transformed);
         final Class<?> fooEvent = Class.forName("test.TestTarget$FooEvent", true, target.getClassLoader());
         final IEventBus bus = MinecraftForge.EVENT_BUS;
+        check(bus instanceof io.github.nutant.fastevents.FastEventBus, "global bus replaced");
+        for (final MethodNode method : after.methods) {
+            for (final AbstractInsnNode instruction : method.instructions) {
+                if (instruction instanceof MethodInsnNode call
+                        && PostCallRewriter.HELPER.equals(call.owner)
+                        && ("post".equals(call.name) || "postFixed".equals(call.name)
+                            || "postWrapped".equals(call.name))) {
+                    check(!call.desc.contains(PostCallRewriter.BUS_DESC), "post descriptor omits bus");
+                }
+            }
+        }
+
+        final ClassNode semanticsNode = parse(readClass("test/PostSemantics.class"));
+        var plugin = new io.github.nutant.fastevents.FastEventsPlugin();
+        int flags = plugin.processClassWithFlags(cpw.mods.modlauncher.serviceapi.ILaunchPluginService.Phase.AFTER,
+                semanticsNode, org.objectweb.asm.Type.getObjectType(semanticsNode.name), "offline");
+        check(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES,
+                "branches need recomputed frames");
+        check(count(semanticsNode,"postFixed",PostCallRewriter.HELPER)==4, "nested and conditional posts rewritten");
+        final Class<?> semantics = define("test.PostSemantics", write(semanticsNode));
+        Method logout = semantics.getMethod("logout", Integer.class);
+        test.Counters.constructions = 0;
+        logout.invoke(null, (Object) null);
+        logout.invoke(null, -1);
+        logout.invoke(null, 2);
+        check(test.Counters.constructions == 3, "conditional event arguments");
+        test.Counters.constructions = 0;
+        semantics.getMethod("nested").invoke(null);
+        check(semantics.getField("steps").getInt(null) == 12 && test.Counters.constructions == 2, "nested argument evaluation order preserved");
+        semantics.getField("steps").setInt(null, 0);
+        test.Counters.constructions = 0;
+        boolean argumentThrew = false;
+        try {
+            semantics.getMethod("throwing").invoke(null);
+        } catch (final java.lang.reflect.InvocationTargetException exception) {
+            argumentThrew = exception.getCause() instanceof ArithmeticException;
+        }
+        check(argumentThrew && semantics.getField("steps").getInt(null) == 1
+                        && test.Counters.constructions == 0,
+                "argument exception preserved before event construction");
 
         final int[] hits = {0};
         register(bus, fooEvent, hops(hits));
@@ -105,15 +121,15 @@ public final class Harness {
 
         register(bus, fooEvent, hops(hits));
         postNew.invoke(null);
-        check(hits[0] == 2, "数组已缓存，晚注册的监听器不会生效，实际 " + hits[0]);
+        check(hits[0] == 3, "保存的总线引用上注册的监听器应立即生效，实际 " + hits[0]);
 
         final Event cancelled = (Event) fooEvent.getConstructor(int.class).newInstance(7);
         cancelled.setCanceled(true);
         check((Boolean) postFromLocal.invoke(null, cancelled), "已取消事件应返回 true");
-        check(hits[0] == 2, "取消后默认监听器不应收到事件，实际 " + hits[0]);
+        check(hits[0] == 3, "取消后默认监听器不应收到事件，实际 " + hits[0]);
 
         check(!(Boolean) postOtherBus.invoke(null, bus), "其它总线 post 返回 false");
-        check(hits[0] == 4, "其它总线仍应走 EventBus.post，实际 " + hits[0]);
+        check(hits[0] == 5, "其它总线仍应走 EventBus.post，实际 " + hits[0]);
 
         final IEventBus other = BusBuilder.builder().build();
         final int[] otherHits = {0};
@@ -121,7 +137,7 @@ public final class Harness {
         final Event otherEvent = (Event) fooEvent.getConstructor(int.class).newInstance(3);
         postOtherBus.invoke(null, other);
         check(otherHits[0] == 1, "外来总线自己的监听器应被调用，实际 " + otherHits[0]);
-        check(hits[0] == 4, "外来总线不应触发 Forge 总线的监听器，实际 " + hits[0]);
+        check(hits[0] == 5, "外来总线不应触发 Forge 总线的监听器，实际 " + hits[0]);
 
         final Method postWrapped = target.getMethod("postWrappedDirect", Event.class,
                 net.minecraftforge.eventbus.api.IEventBusInvokeDispatcher.class);
@@ -135,11 +151,11 @@ public final class Harness {
                 "wrapper 路径应返回 false");
         check(wrapCount[0] == nativeWrapCount[0],
                 "wrapper 调用次数应与原生一致（含优先级标记），原生 " + nativeWrapCount[0] + " 实际 " + wrapCount[0]);
-        check(hits[0] == 4, "wrapper 自己不调 listener 时监听器不应被调用，实际 " + hits[0]);
+        check(hits[0] == 5, "wrapper 自己不调 listener 时监听器不应被调用，实际 " + hits[0]);
         final Event wrappedEvent2 = (Event) fooEvent.getConstructor(int.class).newInstance(5);
         postWrapped.invoke(null, wrappedEvent2,
                 (net.minecraftforge.eventbus.api.IEventBusInvokeDispatcher) (listener, event) -> listener.invoke(event));
-        check(hits[0] == 6, "透传 wrapper 应正常调用监听器，实际 " + hits[0]);
+        check(hits[0] == 7, "透传 wrapper 应正常调用监听器，实际 " + hits[0]);
 
         final int[] foreignReg = {0};
         final Method addOnBus = target.getMethod("addOnBus", IEventBus.class, java.util.function.Consumer.class);
@@ -149,82 +165,54 @@ public final class Harness {
         postFromLocal.invoke(null, (Event) fooEvent.getConstructor(int.class).newInstance(6));
         check(hits[0] == beforeForeign + 2, "外来总线的注册不应影响 Forge 总线，实际 " + (hits[0] - beforeForeign));
 
-        final IEventBus late = BusBuilder.builder().startShutdown().build();
-        final FastDispatch.Holder lateHolder = FastDispatch.holder();
-        final int beforeLate = hits[0];
-        final Event lateProbe = (Event) fooEvent.getConstructor(int.class).newInstance(9);
-        check(!FastDispatch.post(late, lateProbe, lateHolder), "shutdown 总线应返回 false");
-        late.start();
-        register(late, fooEvent, hops(hits));
-        final Event lateEvent = (Event) fooEvent.getConstructor(int.class).newInstance(10);
-        FastDispatch.post(late, lateEvent, lateHolder);
-        check(hits[0] == beforeLate + 1, "start() 之后应能正常解析并分发，实际 " + (hits[0] - beforeLate));
+        final int beforeShutdown = hits[0];
+        bus.shutdown();
+        check(!(Boolean) postNew.invoke(null) && hits[0] == beforeShutdown, "shutdown blocks cached posts");
+        bus.start();
+        postNew.invoke(null);
+        check(hits[0] == beforeShutdown + 2, "start resumes cached posts");
 
         final int[] dynHits = {0};
         register(bus, WrapEvent.class, hops(dynHits));
         register(bus, BarEvent2.class, hops(dynHits));
         final FastDispatch.Holder dynHolder = FastDispatch.holder();
-        FastDispatch.post(bus, new WrapEvent(), dynHolder);
-        FastDispatch.post(bus, new BarEvent2(), dynHolder);
+        FastDispatch.post(new WrapEvent(), dynHolder);
+        FastDispatch.post(new BarEvent2(), dynHolder);
         check(dynHits[0] == 2, "同一个 Holder 上先后分发两个事件类都应各命中一次，实际 " + dynHits[0]);
 
         final ScreenTickSubscriber screenTick = new ScreenTickSubscriber();
         bus.register(screenTick);
         final FastDispatch.Holder sharedHolder = FastDispatch.holder();
-        check(FastDispatch.hasListeners(bus, ScreenTickEvent.class, sharedHolder),
-                "guard 应报告 ScreenTickEvent 有监听器");
-        boolean crossTyped = true;
-        String crossError = "";
-        try {
-            FastDispatch.postVoid(bus, new EngineUpdateEvent(), sharedHolder);
-        } catch (final Throwable throwable) {
-            crossTyped = false;
-            final Throwable cause = throwable.getCause() == null ? throwable : throwable.getCause();
-            crossError = cause.toString();
-        }
-        check(crossTyped, "Holder 绑定的是另一个事件类时不应抛错，实际 " + crossError);
-        check(screenTick.hits == 0,
-                "Holder 绑定的是另一个事件类时不应调用原监听器，实际 " + screenTick.hits);
-        FastDispatch.postVoid(bus, new ScreenTickEvent(), sharedHolder);
-        check(screenTick.hits == 1, "同一个 Holder 重新绑回原事件类后应正常分发，实际 " + screenTick.hits);
-        check(FastDispatch.hasListeners(bus, WrapEvent.class, null),
-                "Holder 为 null 时 guard 应保守返回 true");
-        boolean nullSafe = true;
-        String nullError = "";
-        try {
-            FastDispatch.postVoid(bus, new WrapEvent(), null);
-        } catch (final Throwable throwable) {
-            nullSafe = false;
-            nullError = throwable.toString();
-        }
-        check(nullSafe, "Holder 为 null 时应退回原生 post 而不是抛错，实际 " + nullError);
+        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(new EngineUpdateEvent(), sharedHolder);
+        check(screenTick.hits == 1, "mixed holder respects the actual type");
+        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        check(screenTick.hits == 2, "mixed holder reuses the first event state");
         bus.unregister(screenTick);
-        FastDispatch.invalidate();
 
         final Method postUnlistened = target.getMethod("postUnlistened");
         postUnlistened.invoke(null);
         test.Counters.constructions = 0;
         postUnlistened.invoke(null);
         postUnlistened.invoke(null);
-        check(test.Counters.constructions == 0,
-                "没有监听器时不应构造事件，实际构造 " + test.Counters.constructions);
+        check(test.Counters.constructions == 2,
+                "Unlistened events still construct: " + test.Counters.constructions);
         @SuppressWarnings("unchecked")
         final Class<? extends Event> unlistened =
                 (Class<? extends Event>) Class.forName("test.TestTarget$UnlistenedEvent", true,
                         target.getClassLoader());
         register(bus, unlistened, e -> { });
-        FastDispatch.invalidate();
         test.Counters.constructions = 0;
         postUnlistened.invoke(null);
         check(test.Counters.constructions == 1, "有监听器时应正常构造，实际 " + test.Counters.constructions);
 
         final int[] manyHits = {0};
         for (int i = 0; i < 1_000; i++) {
-            FastDispatch.addListener(bus, EventPriority.NORMAL, false, ManyEvent.class,
+            bus.addListener(EventPriority.NORMAL, false, ManyEvent.class,
                     (ManyEvent e) -> manyHits[0]++);
         }
-        FastDispatch.postVoid(bus, new ManyEvent(), FastDispatch.holder());
-        check(manyHits[0] == 1_000, "1000 个监听器的分发器应能生成并全部调用，实际 " + manyHits[0]);
+        for(int i=0;i<101;i++) bus.post(new ManyEvent());
+        check(manyHits[0] == 101_000, "1000 个监听器的分发器应能生成并全部调用，实际 " + manyHits[0]);
 
         final Method addBar = target.getMethod("addBarListener", java.util.function.Consumer.class);
         final Method removeListener = target.getMethod("removeListener", Object.class);
@@ -234,13 +222,9 @@ public final class Harness {
         addBar.invoke(null, barConsumer);
         postBar.invoke(null);
         check(barHits[0] == 1, "改写后的 addListener 注册的监听器应被调用，实际 " + barHits[0]);
-        final int cachedBefore = FastDispatch.debugDispatchers();
         removeListener.invoke(null, barConsumer);
         postBar.invoke(null);
         check(barHits[0] == 1, "unregister 之后不应再收到，实际 " + barHits[0]);
-        check(FastDispatch.debugDispatchers() >= cachedBefore - 1,
-                "注销一个事件类不应清空全部 dispatcher，注销前 " + cachedBefore + " 注销后 "
-                        + FastDispatch.debugDispatchers());
 
         System.out.println();
         final io.github.nutant.fastevents.FastEventsLocator locator =
@@ -267,12 +251,9 @@ public final class Harness {
                 "String 泛型监听器应命中 1 次，实际 " + test.GenericSubscriber.stringHits);
         check(test.GenericSubscriber.integerHits == 1,
                 "Integer 泛型监听器应命中 1 次，实际 " + test.GenericSubscriber.integerHits);
-        check(FastDispatch.debugGenericSteps() >= 2,
-                "应把 2 个泛型过滤监听器内联进 dispatcher，实际 " + FastDispatch.debugGenericSteps());
-        postGeneric.invoke(null, genericEvent.getConstructor(Class.class).newInstance(String.class));
-        check(test.GenericSubscriber.stringHits == 2 && test.GenericSubscriber.integerHits == 1,
-                "复用缓存的分发器时过滤仍应正确，实际 " + test.GenericSubscriber.stringHits + "/"
-                        + test.GenericSubscriber.integerHits);
+        for (int i=0;i<101;i++) postGeneric.invoke(null, genericEvent.getConstructor(Class.class).newInstance(String.class));
+        check(test.GenericSubscriber.stringHits == 102 && test.GenericSubscriber.integerHits == 1,
+                "generic filtering survives dispatcher generation");
 
         test.GenericStringConsumer.hits = 0;
         final Method addGeneric = target.getMethod("addGenericListenerC", java.util.function.Consumer.class);

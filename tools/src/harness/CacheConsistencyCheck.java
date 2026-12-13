@@ -1,79 +1,135 @@
 package io.github.nutant.fastevents;
 
-import net.minecraftforge.eventbus.api.*;
-import java.util.concurrent.*;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-/** Standalone checks; run in a fresh JVM with -Dfastevents.audit=true. */
+/** Standalone checks against the same bus reference a mod can retain during setup. */
 public final class CacheConsistencyCheck {
-    public static class TestEvent extends Event {}
-    private static void check(boolean ok, String message) {
-        if (!ok) throw new AssertionError(message);
-    }
-    public static void main(String[] args) throws Exception {
-        IEventBus a = BusBuilder.builder().build();
-        AtomicInteger hits = new AtomicInteger();
-        Consumer<TestEvent> listener = e -> hits.incrementAndGet();
-        FastDispatch.Holder ha = FastDispatch.holder();
-        FastDispatch.addListener(a, EventPriority.NORMAL, false, TestEvent.class, listener);
-        FastDispatch.post(a, new TestEvent(), ha);
-        check(hits.get() == 1, "registered listener must deliver");
-        FastDispatch.unregister(a, listener);
-        FastDispatch.post(a, new TestEvent(), ha);
-        check(hits.get() == 1, "unregistered listener must stop");
+    private static final IEventBus SAVED = MinecraftForge.EVENT_BUS;
+    private static final FastEventBus BUS = (FastEventBus) SAVED;
 
-        if (FastDispatch.AUDIT) a.addListener(EventPriority.NORMAL, false, TestEvent.class, listener);
-        else FastDispatch.addListener(a, EventPriority.NORMAL, false, TestEvent.class, listener);
-        check(FastDispatch.hasListeners(a, TestEvent.class, ha), "audit guard must discover raw add after empty cache");
-        FastDispatch.post(a, new TestEvent(), ha);
-        check(hits.get() == 2, "audit must discover raw add after empty cache");
-        if (FastDispatch.DIAG) {
-            IEventBus c = BusBuilder.builder().build();
-            AtomicInteger lateHits = new AtomicInteger();
-            java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
-            Consumer<TestEvent> late = e -> lateHits.incrementAndGet();
-            int id = FastDispatch.Access.UNSAFE.getInt(c, FastDispatch.Access.BUSID);
-            EventListenerHelper.getListenerList(TestEvent.class).register(id, EventPriority.NORMAL, new IEventListener() {
-                public void invoke(Event event) {}
-                public String listenerName() {
-                    // Reentrant invalidation during dispatcher construction must discard the old snapshot.
-                    if (once.compareAndSet(false, true)) {
-                        FastDispatch.addListener(c, EventPriority.NORMAL, false, TestEvent.class, late);
-                    }
-                    return "reentrant-registration";
-                }
-            });
-            FastDispatch.post(c, new TestEvent(), FastDispatch.holder());
-            check(lateHits.get() == 1, "reentrant invalidation must retry stale snapshot before dispatch");
+    public static class Parent extends Event {}
+    public static final class Child extends Parent {}
+    public static final class Hot extends Event { int hits; }
+    public static final class ConcurrentProbe extends Event {}
+    public static final class ParentListener {
+        int hits;
+        @SubscribeEvent public void onParent(Parent event) { hits++; }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        lateListeners();
+        generationAndFallback();
+        concurrentRegistration();
+        System.out.println("CACHE CONSISTENCY CHECK PASSED");
+    }
+
+    private static void lateListeners() {
+        var holder = FastDispatch.holder();
+        var fixed = FastDispatch.holder();
+        var state = BUS.stateFor(Child.class);
+        FastDispatch.post(new Child(), holder);
+        FastDispatch.postFixed(new Child(), fixed);
+        AtomicInteger hits = new AtomicInteger();
+        Consumer<Child> listener = e -> hits.incrementAndGet();
+        SAVED.addListener(EventPriority.NORMAL, false, Child.class, listener);
+        for (int i = 0; i < 100; i++) FastDispatch.post(new Child(), holder);
+        check(hits.get() == 100 && state.snapshot.dispatcher != null, "late add after empty cache");
+
+        ParentListener parent = new ParentListener();
+        SAVED.register(parent);
+        FastDispatch.postFixed(new Child(), fixed);
+        FastDispatch.post(new Child(), holder);
+        check(parent.hits == 2 && hits.get() == 102, "inherited listener missing on cached child");
+        SAVED.unregister(parent);
+        FastDispatch.postFixed(new Child(), fixed);
+        check(parent.hits == 2 && hits.get() == 103, "parent unregister must preserve child listener");
+        SAVED.unregister(listener);
+        FastDispatch.post(new Child(), holder);
+        FastDispatch.postFixed(new Child(), fixed);
+        check(hits.get() == 103 && parent.hits == 2, "stale listener after unregister");
+        check(state == BUS.stateFor(Child.class), "event state identity changed");
+    }
+
+    private static void generationAndFallback() {
+        var holder = FastDispatch.holder();
+        var fixed = FastDispatch.holder();
+        SAVED.addListener(EventPriority.NORMAL, false, Hot.class, e -> e.hits++);
+        Consumer<Hot> extra = e -> e.hits++;
+        var state = BUS.stateFor(Hot.class);
+        for (int round = 0; round < 4; round++) {
+            for (int i = 0; i < 99; i++) {
+                Hot e = new Hot();
+                FastDispatch.post(e, holder);
+                check(e.hits == 1 + round % 2, "stale listeners during warmup");
+            }
+            var snapshot = state.snapshot;
+            check(snapshot.postCount == 99 && snapshot.dispatcher == null, "generation before post 100");
+            Hot e = new Hot();
+            FastDispatch.postFixed(e, fixed);
+            check(e.hits == 1 + round % 2, "post 100 delivered incorrectly");
+            snapshot = state.snapshot;
+            check(snapshot.dispatcher != null && state.generationCount == round + 1, "generation at post 100");
+            FastDispatch.post(new Hot(), holder);
+            check(state.snapshot == snapshot && state.generationCount == round + 1, "duplicate generation");
+
+            // Age only the first invalidation: #1..3 span over 60s, #2..4 are within 60s.
+            if (round == 2) state.older = System.nanoTime() - TimeUnit.SECONDS.toNanos(61);
+            if (round % 2 == 0) SAVED.addListener(EventPriority.NORMAL, false, Hot.class, extra);
+            else SAVED.unregister(extra);
+            check(state.invalidationCount == round + 1, "generated snapshot invalidation count");
+            check(state.permanentFallback == (round == 3), "rolling 60s window, round " + round);
         }
-        IEventBus raceBus = BusBuilder.builder().build();
-        FastDispatch.Holder raceHolder = FastDispatch.holder();
-        AtomicInteger raceHits = new AtomicInteger();
-        Consumer<TestEvent> raceListener = e -> raceHits.incrementAndGet();
-        java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
-        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        for (int i = 0; i < 250; i++) {
+            Hot e = new Hot();
+            FastDispatch.post(e, holder);
+            check(e.hits == 1, "fallback retained unregistered listener");
+        }
+        check(state.snapshot.dispatcher == null && state.generationCount == 4, "fallback regenerated");
+    }
+
+    private static void concurrentRegistration() throws InterruptedException {
+        var holder = FastDispatch.holder();
+        AtomicInteger hits = new AtomicInteger();
+        Consumer<ConcurrentProbe> listener = e -> hits.incrementAndGet();
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread poster = new Thread(() -> {
             try {
-                while (running.get()) FastDispatch.post(raceBus, new TestEvent(), raceHolder);
+                while (running.get()) FastDispatch.post(new ConcurrentProbe(), holder);
             } catch (Throwable t) { failure.set(t); }
         });
+        poster.setDaemon(true);
         poster.start();
-        for (int i = 0; i < 500; i++) {
-            FastDispatch.addListener(raceBus, EventPriority.NORMAL, false, TestEvent.class, raceListener);
-            FastDispatch.unregister(raceBus, raceListener);
+        try {
+            for (int i = 0; i < 500; i++) {
+                SAVED.addListener(EventPriority.NORMAL, false, ConcurrentProbe.class, listener);
+                SAVED.unregister(listener);
+            }
+        } finally {
+            running.set(false);
+            poster.join(10000);
         }
-        running.set(false);
-        poster.join(10000);
-        check(!poster.isAlive() && failure.get() == null, "concurrent cache resolution/registration failed: " + failure.get());
-        FastDispatch.addListener(raceBus, EventPriority.NORMAL, false, TestEvent.class, raceListener);
-        int before = raceHits.get();
-        FastDispatch.post(raceBus, new TestEvent(), raceHolder);
-        check(raceHits.get() == before + 1, "completed registration must not resurrect an old empty snapshot");
-        FastDispatch.unregister(raceBus, raceListener);
-        before = raceHits.get();
-        FastDispatch.post(raceBus, new TestEvent(), raceHolder);
-        check(raceHits.get() == before, "completed unregister must not resurrect an old live snapshot");
-        System.out.println("CACHE CONSISTENCY CHECK PASSED");
+        check(!poster.isAlive() && failure.get() == null, "concurrent registration failed: " + failure.get());
+        int before = hits.get();
+        SAVED.addListener(EventPriority.NORMAL, false, ConcurrentProbe.class, listener);
+        FastDispatch.post(new ConcurrentProbe(), holder);
+        check(hits.get() == before + 1, "stale empty snapshot after registration");
+        SAVED.unregister(listener);
+        FastDispatch.post(new ConcurrentProbe(), holder);
+        check(hits.get() == before + 1, "stale live snapshot after unregister");
+    }
+
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new AssertionError(message);
     }
 }

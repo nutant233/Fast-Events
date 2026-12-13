@@ -16,6 +16,7 @@ function Find-Jar([string]$group, [string]$artifact, [string]$version) {
 }
 
 $jars = @(
+    (Find-Jar 'it.unimi.dsi' 'fastutil' '8.5.9'),
     (Find-Jar 'net.minecraftforge' 'eventbus' '6.2.33'),
     (Find-Jar 'cpw.mods' 'modlauncher' '10.0.10'),
     (Find-Jar 'org.apache.logging.log4j' 'log4j-api' '2.17.1'),
@@ -70,10 +71,21 @@ Write-Host ""
 Write-Host "running concurrency check (posts from several threads while registrations clear the cache) ..."
 & java -cp "$cp;$out" harness.RaceCheck
 $rc4 = $LASTEXITCODE
+foreach ($test in @('CacheConsistencyCheck', 'WrappedDispatchCheck', 'CancelCostCheck', 'IndependentBusCheck')) {
+    foreach ($libs in @($cp, $cpCompat)) {
+        & java '-Xverify:all' -cp "$libs;$out" "io.github.nutant.fastevents.$test"
+        $rc4 = $rc4 -bor $LASTEXITCODE
+    }
+}
+if ($env:FORGE_UNIVERSAL) {
+    & java '-Xverify:all' -cp "$cp;$out" harness.ForgeRewriteCheck $env:FORGE_UNIVERSAL
+    $rc4 = $rc4 -bor $LASTEXITCODE
+}
 
 Write-Host ""
-Write-Host "bench（一个用例一个 JVM）:"
+Write-Host "bench: one case per JVM"
 $cases = @('eight-native','eight-fast','eight-markers','eight-dispatch-only','alloc','asm-native','asm-fast','arg1-native','arg1-fast','generic-native','generic-fast','alt-native','alt-shared','alt-split','alt3-native','alt3-shared','alt3-split','multi16-native','multi16-shared','multi16-split','asm-parse','asm-wrapper-gen','lambda-gen','unregister-all','unregister-one')
+if ($env:FE_SKIP_BENCH) { $cases = @() }
 foreach ($c in $cases) {
     Write-Host ("  [" + $c + "]")
     & java -cp "$cp;$out" harness.Bench $c | Where-Object { $_ -match 'ns/' }
