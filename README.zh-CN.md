@@ -18,6 +18,82 @@ Fast-Events 用 `FastEventBus` 替换 `MinecraftForge.EVENT_BUS`。前 99 次普
 
 模组如果把 `MinecraftForge.EVENT_BUS` 强制转换成 Forge 的 `EventBus` 类，可能会报错。Fast-Events 实现的是 `IEventBus` 接口。
 
+### 生成的代码长什么样？
+
+普通循环里的 `listener.invoke(event)` 要轮流调用不同的监听器。Fast-Events 用 ASM 把循环展开。以两个回调为例，生成的代码里有两条独立的调用指令。
+
+```java
+t1.accept(event);
+t2.accept(event);
+```
+
+`t1` 和 `t2` 都是 `final` 字段。只要这份分发器还在使用，每一行调用的都是同一个回调，HotSpot 就有机会把它分别内联到对应的位置。
+
+<details>
+<summary>展开查看 Gen0 的 Java 等价代码</summary>
+
+下面用两个 `NORMAL` 优先级的监听器举例。`f0` 是 Forge 的优先级标记，所以第一个监听器的下标从 1 开始。普通发布直接调用 `t1` 和 `t2`。如果模组传入了自定义 invoker，它拿到的还是原来的 `f1` 和 `f2`，可以自行决定是否调用它们。
+
+```java
+public final class Gen0 implements Dispatcher {
+    private final IEventListener f0;
+    private final IEventListener f1;
+    private final Consumer t1;
+    private final IEventListener f2;
+    private final Consumer t2;
+
+    public Gen0(Object[] targets) {
+        f0 = (IEventListener) targets[0];
+        f1 = (IEventListener) targets[1];
+        t1 = (Consumer) targets[2];
+        f2 = (IEventListener) targets[3];
+        t2 = (Consumer) targets[4];
+    }
+
+    @Override
+    public void dispatch(Event event) {
+        try {
+            f0.invoke(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 0);
+        }
+        try {
+            t1.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 1);
+        }
+        try {
+            t2.accept(event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 2);
+        }
+    }
+
+    @Override
+    public void dispatchWrapped(Event event, IEventBusInvokeDispatcher invoker) {
+        try {
+            invoker.invoke(f0, event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 0);
+        }
+        try {
+            invoker.invoke(f1, event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 1);
+        }
+        try {
+            invoker.invoke(f2, event);
+        } catch (Throwable t) {
+            throw new Dispatcher.Failure(t, 2);
+        }
+    }
+}
+```
+
+想看自己整合包里生成的类，可以在启动器的 JVM 参数中加入 `-Dfastevents.dump=true`。分发器生成后，游戏工作目录里会出现 `io.github.nutant.fastevents.Gen0.class` 等文件。 [查看生成器源码](src/main/java/io/github/nutant/fastevents/DispatchGen.java)
+
+</details>
+
 ## 发一次事件要多久？
 
 下表是把一次事件交给整组监听器的耗时，单位为纳秒，越小越快。测试里的监听器只做简单计数，方便看出分发本身的差别。
