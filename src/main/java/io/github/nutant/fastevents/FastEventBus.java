@@ -3,6 +3,7 @@ package io.github.nutant.fastevents;
 import java.util.HashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.jodah.typetools.TypeResolver;
+import net.minecraftforge.eventbus.EventBus;
 import net.minecraftforge.eventbus.ASMEventHandler;
 import net.minecraftforge.eventbus.BusBuilderImpl;
 import net.minecraftforge.eventbus.ClassLoaderFactory;
@@ -14,6 +15,8 @@ import net.minecraftforge.eventbus.api.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
@@ -22,10 +25,34 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.Consumer;
 
 /** The single global Forge bus. Registration and snapshot publication share mutationLock. */
-public final class FastEventBus implements IEventBus, IEventExceptionHandler {
+public final class FastEventBus extends EventBus {
     private static final Logger LOGGER = LogManager.getLogger("FastEvents");
     private static final EventPriority[] PRIORITIES = EventPriority.values();
     static volatile boolean shutdown;
+
+    // The parent registration sink is private. Share the exact wrapper with native list readers.
+    private static final MethodHandle NATIVE_ADD = nativeAdd();
+
+    private static MethodHandle nativeAdd() {
+        try {
+            Method method = EventBus.class.getDeclaredMethod("addToListeners", Object.class, Class.class,
+                    IEventListener.class, EventPriority.class);
+            method.setAccessible(true);
+            return MethodHandles.lookup().unreflect(method);
+        } catch (ReflectiveOperationException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private void registerNative(Object target, Class<?> type, IEventListener listener, EventPriority priority) {
+        try {
+            NATIVE_ADD.invokeExact((EventBus) this, target, type, listener, priority);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
     private final Object mutationLock = new Object();
     private final ConcurrentHashMap<Class<?>, EventState> states = new ConcurrentHashMap<>();
     // Only accessed under mutationLock. The chain is for removal, not dispatch order.
@@ -39,6 +66,7 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
 
     @SuppressWarnings("unchecked")
     private FastEventBus(BusBuilderImpl builder) {
+        super(builder);
         try {
             shutdown = (boolean) config(builder, "startShutdown");
             baseType = (Class<?>) config(builder, "markerType");
@@ -69,8 +97,14 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         return FastDispatch.BUS = new FastEventBus((BusBuilderImpl) builder);
     }
 
-    @Override public void start() { shutdown = false; }
-    @Override public void shutdown() { shutdown = true; }
+    @Override public synchronized void start() {
+        super.start();
+        shutdown = false;
+    }
+    @Override public synchronized void shutdown() {
+        super.shutdown();
+        shutdown = true;
+    }
 
     @Override public void register(Object target) {
         Objects.requireNonNull(target);
@@ -195,6 +229,7 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         EventState state = stateFor(type);
         int index = priority.ordinal();
         Registration record = new Registration(state, index, listener, direct);
+        registerNative(target, type, listener, priority);
         if (state.priorities[index] == null) state.priorities[index] = new LinkedHashMap<>();
         state.priorities[index].put(listener, record);
         record.previous = registrations.put(target, record);
@@ -205,6 +240,7 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         synchronized (mutationLock) {
             Registration first = registrations.remove(Objects.requireNonNull(target));
             if (first == null) return;
+            super.unregister(target);
             ReferenceOpenHashSet<EventState> visited = first.previous == null ? null : new ReferenceOpenHashSet<>(4);
             for (Registration record = first; record != null; record = record.previous) {
                 EventState state = record.state;
