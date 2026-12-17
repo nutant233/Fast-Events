@@ -16,7 +16,7 @@ Mods still register and remove listeners through Forge as usual. Changes take ef
 
 Search the game log for `[FastEvents] Generated` to see which events have a dispatcher. `listeners` counts listeners for that event, `active` counts dispatchers currently in use, and `total` counts all dispatchers generated since startup.
 
-Fast-Events implements `IEventBus` directly. Mods that cast `MinecraftForge.EVENT_BUS` to Forge’s concrete `EventBus` class may fail.
+The global bus extends Forge’s `EventBus`. Mods that read Forge’s listener list see the same callbacks that Fast-Events dispatches.
 
 ### What does the generated code look like?
 
