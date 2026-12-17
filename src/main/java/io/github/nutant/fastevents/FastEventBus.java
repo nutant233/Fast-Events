@@ -24,6 +24,8 @@ import net.neoforged.bus.api.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -34,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
-public final class FastEventBus implements IEventExceptionHandler, IEventBus {
+public final class FastEventBus extends EventBus {
     private static final Logger LOGGER = LogManager.getLogger();
     private static final int PRIORITY_COUNT = EventPriority.values().length;
 
@@ -47,6 +49,30 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
     private final IEventExceptionHandler exceptionHandler;
     static volatile boolean shutdown;
 
+    // The parent registration sink is private. Share the exact wrapper with native list readers.
+    private static final MethodHandle NATIVE_ADD = nativeAdd();
+
+    private static MethodHandle nativeAdd() {
+        try {
+            Method method = EventBus.class.getDeclaredMethod("addToListeners", Object.class, Class.class,
+                    EventListener.class, EventPriority.class);
+            method.setAccessible(true);
+            return MethodHandles.lookup().unreflect(method);
+        } catch (ReflectiveOperationException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private void registerNative(Object target, Class<?> type, EventListener listener, EventPriority priority) {
+        try {
+            NATIVE_ADD.invokeExact((EventBus) this, target, type, listener, priority);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     private final IEventClassChecker classChecker;
     private final boolean allowPerPhasePost;
 
@@ -54,6 +80,7 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
      * Reads only builder configuration, once; never reads an EventBus instance.
      */
     public FastEventBus(final BusBuilderImpl builder) {
+        super(builder);
         try {
             exceptionHandler = (IEventExceptionHandler) config(builder, "exceptionHandler");
             shutdown = (boolean) config(builder, "startShutdown");
@@ -298,6 +325,7 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
             Objects.requireNonNull(target);
             int index = priority.ordinal();
             Registration record = new Registration(state, priority, listener);
+            registerNative(target, eventType, listener, priority);
             record.previous = registrations.put(target, record);
             if (state.priorities[index] == null) state.priorities[index] = new LinkedHashMap<>();
             state.priorities[index].put(listener, listener);
@@ -341,6 +369,7 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
         synchronized (mutationLock) {
             Registration first = registrations.remove(object);
             if (first == null) return;
+            super.unregister(object);
             ReferenceOpenHashSet<EventState> visited = first.previous == null ? null : new ReferenceOpenHashSet<>(4);
             for (Registration record = first; record != null; record = record.previous) {
                 var state = record.state;
@@ -398,7 +427,8 @@ public final class FastEventBus implements IEventExceptionHandler, IEventBus {
     }
 
     @Override
-    public void start() {
+    public synchronized void start() {
+        super.start();
         shutdown = false;
     }
 
