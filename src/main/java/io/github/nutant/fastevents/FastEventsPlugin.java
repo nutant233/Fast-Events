@@ -67,11 +67,11 @@ public final class FastEventsPlugin implements ILaunchPluginService {
     @Override
     public int processClassWithFlags(final Phase phase, final ClassNode classNode, final Type classType, final String reason) {
         if (ForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
-        if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
-        final PostCallRewriter rewriter = new PostCallRewriter();
-        final int changed = rewriter.rewrite(classNode);
-        if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        // Branches inside constructor arguments used to carry the bus receiver on the stack.
-        return ComputeFlags.COMPUTE_FRAMES;
+        boolean gui = GnetumCompat.rewrite(classNode);
+        if (PostCallRewriter.referencesBus(classNode) && new PostCallRewriter().rewrite(classNode) > 0) {
+            // Branches inside constructor arguments used to carry the bus receiver on the stack.
+            return ComputeFlags.COMPUTE_FRAMES;
+        }
+        return gui ? ComputeFlags.COMPUTE_MAXS : ComputeFlags.NO_REWRITE;
     }
 }

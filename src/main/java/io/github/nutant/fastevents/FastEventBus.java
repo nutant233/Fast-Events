@@ -29,6 +29,25 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
     private final IEventListenerFactory factory;
     private final IEventExceptionHandler exceptionHandler;
     private final Class<?> baseType;
+    private final boolean checkTypesOnDispatch;
+
+    /** Accessors for Gnetum's merged HUD loop. Its invoker and filtering stay in ForgeGui. */
+    public static final class GuiAccess {
+        private GuiAccess() {}
+        public static boolean isShutdown() { return shutdown; }
+        public static boolean isTrackPhases() { return !FastDispatch.BUS.phases.isEmpty(); }
+        public static boolean isCheckTypesOnDispatch() { return FastDispatch.BUS.checkTypesOnDispatch; }
+        public static Class<?> getBaseType() { return FastDispatch.BUS.baseType; }
+        public static IEventExceptionHandler getExceptionHandler() {
+            FastEventBus bus = FastDispatch.BUS;
+            return bus.exceptionHandler == null ? bus : bus.exceptionHandler;
+        }
+        public static IEventListener[] listeners(Event event) {
+            EventState state = FastDispatch.BUS.stateFor(event.getClass());
+            Snapshot snapshot = state.snapshot;
+            return (snapshot == null ? state.resolve() : snapshot).original;
+        }
+    }
     private final EnumSet<EventPriority> phases;
     int activeDispatchers;
     long generatedDispatchers;
@@ -38,6 +57,8 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         try {
             shutdown = (boolean) config(builder, "startShutdown");
             baseType = (Class<?>) config(builder, "markerType");
+            checkTypesOnDispatch = (boolean) config(builder, "checkTypesOnDispatch")
+                    || Boolean.getBoolean("eventbus.checkTypesOnDispatch");
             exceptionHandler = (IEventExceptionHandler) config(builder, "exceptionHandler");
             factory = (boolean) config(builder, "modLauncher") ? new ModLauncherFactory() : new ClassLoaderFactory();
             phases = !(boolean) config(builder, "trackPhases") ? EnumSet.noneOf(EventPriority.class) : configuredPhases(builder);

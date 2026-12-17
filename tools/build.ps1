@@ -77,6 +77,10 @@ foreach ($test in @('CacheConsistencyCheck', 'WrappedDispatchCheck', 'CancelCost
         $rc4 = $rc4 -bor $LASTEXITCODE
     }
 }
+if ($env:GNETUM_JAR) {
+    & java '-Xverify:all' -cp "$cp;$out" harness.GnetumCompatibilityCheck $env:GNETUM_JAR
+    $rc4 = $rc4 -bor $LASTEXITCODE
+}
 if ($env:FORGE_UNIVERSAL) {
     & java '-Xverify:all' -cp "$cp;$out" harness.ForgeRewriteCheck $env:FORGE_UNIVERSAL
     $rc4 = $rc4 -bor $LASTEXITCODE
