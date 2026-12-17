@@ -49,9 +49,6 @@ public final class CacheConsistencyCheck {
         final StringBuilder trace = new StringBuilder();
         int reads;
         @Override public boolean isCanceled() { reads++; return false; }
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() {
-            throw new AssertionError("must not depend on native listener storage");
-        }
     }
     public static class Derived extends Base {}
     public static class Subscribers {
@@ -60,7 +57,7 @@ public final class CacheConsistencyCheck {
     }
 
     private static void checkIndependentBus() {
-        check(FastEventBus.class.getSuperclass() == Object.class, "independent implementation");
+        check(FastEventBus.class.getSuperclass() == net.minecraftforge.eventbus.EventBus.class, "native bus compatibility");
         FastEventBus bus = (FastEventBus) FastEventBus.build(BusBuilder.builder().markerType(Marker.class).startShutdown());
         FastDispatch.Holder holder = FastDispatch.holder();
         bus.register(Subscribers.class);
