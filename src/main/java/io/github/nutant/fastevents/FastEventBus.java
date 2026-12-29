@@ -1,32 +1,29 @@
 package io.github.nutant.fastevents;
 
-import java.util.HashMap;
-import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.jodah.typetools.TypeResolver;
 import net.minecraftforge.eventbus.*;
 import net.minecraftforge.eventbus.api.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.Consumer;
 
-/**
- * The single global Forge bus. Registration and snapshot publication share mutationLock.
- */
-public final class FastEventBus implements IEventBus, IEventExceptionHandler {
+public final class FastEventBus extends EventBus {
     private static final Logger LOGGER = LogManager.getLogger("FastEvents");
-    private static final EventPriority[] PRIORITIES = EventPriority.values();
     static volatile boolean shutdown;
-    private final Object mutationLock = new Object();
-    private final ConcurrentHashMap<Class<?>, EventState> states = new ConcurrentHashMap<>();
-    // Only accessed under mutationLock. The chain is for removal, not dispatch order.
-    private final HashMap<Object, Registration> registrations = new HashMap<>();
-    private final IEventListenerFactory factory;
+    private final int busId;
+    private final MethodHandle addToListeners;
+    private final ClassValue<EventState> states = new ClassValue<>() {
+        @Override
+        protected EventState computeValue(Class<?> type) {
+            return new EventState(FastEventBus.this, type);
+        }
+    };
     private final IEventExceptionHandler exceptionHandler;
     private final Class<?> baseType;
     private final boolean checkTypesOnDispatch;
@@ -43,24 +40,26 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
             return bus.exceptionHandler == null ? bus : bus.exceptionHandler;
         }
         public static IEventListener[] listeners(Event event) {
-            EventState state = FastDispatch.BUS.stateFor(event.getClass());
-            Snapshot snapshot = state.snapshot;
-            return (snapshot == null ? state.resolve() : snapshot).original;
+            return FastDispatch.BUS.listeners(event);
         }
     }
     private final EnumSet<EventPriority> phases;
     int activeDispatchers;
     long generatedDispatchers;
 
-    @SuppressWarnings("unchecked")
     private FastEventBus(BusBuilderImpl builder) {
+        super(builder);
         try {
+            var lookup = MethodHandles.privateLookupIn(EventBus.class, MethodHandles.lookup());
+            busId = (int) lookup.findVarHandle(EventBus.class, "busID", int.class).get(this);
+            addToListeners = lookup.findVirtual(EventBus.class, "addToListeners",
+                    MethodType.methodType(void.class, Object.class, Class.class, IEventListener.class, EventPriority.class))
+                    .bindTo(this);
             shutdown = (boolean) config(builder, "startShutdown");
             baseType = (Class<?>) config(builder, "markerType");
             checkTypesOnDispatch = (boolean) config(builder, "checkTypesOnDispatch")
                     || Boolean.getBoolean("eventbus.checkTypesOnDispatch");
             exceptionHandler = (IEventExceptionHandler) config(builder, "exceptionHandler");
-            factory = (boolean) config(builder, "modLauncher") ? new ModLauncherFactory() : new ClassLoaderFactory();
             phases = !(boolean) config(builder, "trackPhases") ? EnumSet.noneOf(EventPriority.class) : configuredPhases(builder);
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Cannot read Forge builder settings", error);
@@ -88,58 +87,14 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
 
     @Override
     public void start() {
+        super.start();
         shutdown = false;
     }
 
     @Override
     public void shutdown() {
+        super.shutdown();
         shutdown = true;
-    }
-
-    @Override
-    public void register(Object target) {
-        Objects.requireNonNull(target);
-        synchronized (mutationLock) {
-            if (registrations.containsKey(target)) return;
-            boolean statics = target instanceof Class<?>;
-            Class<?> owner = statics ? (Class<?>) target : target.getClass();
-            for (Method method : owner.getMethods()) {
-                if (Modifier.isStatic(method.getModifiers()) != statics) continue;
-                Method subscriber = method;
-                if (!method.isAnnotationPresent(SubscribeEvent.class)) {
-                    if (statics || method.getDeclaringClass() == Object.class) continue;
-                    subscriber = inherited(owner, method);
-                    if (subscriber == null) continue;
-                }
-                if (subscriber.getParameterCount() != 1)
-                    throw new IllegalArgumentException("Expected one event parameter: " + subscriber);
-                Class<?> type = subscriber.getParameterTypes()[0];
-                checkType(type);
-                try {
-                    var handler = new ASMEventHandler(factory, target, subscriber, IGenericEvent.class.isAssignableFrom(type));
-                    add(target, type, handler.getPriority(), handler, null);
-                } catch (ReflectiveOperationException error) {
-                    LOGGER.error("Cannot register {}", subscriber, error);
-                }
-            }
-        }
-    }
-
-    private static Method inherited(Class<?> type, Method method) {
-        if (type == null || type == Object.class) return null;
-        try {
-            Method candidate = type.getDeclaredMethod(method.getName(), method.getParameterTypes());
-            if (Modifier.isPublic(candidate.getModifiers()) && !Modifier.isStatic(candidate.getModifiers())
-                    && candidate.isAnnotationPresent(SubscribeEvent.class)) return candidate;
-        } catch (NoSuchMethodException ignored) {
-        }
-        Method parent = inherited(type.getSuperclass(), method);
-        if (parent != null) return parent;
-        for (Class<?> iface : type.getInterfaces()) {
-            Method found = inherited(iface, method);
-            if (found != null) return found;
-        }
-        return null;
     }
 
     private void checkType(Class<?> type) {
@@ -200,9 +155,17 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         checkType(type);
         ConsumerListener listener = new ConsumerListener(Objects.requireNonNull(c), receive, filter, generic);
         IEventListener wrapper = NamedEventListener.DEBUG ? new NamedEventListener(listener, c.getClass().getName()) : listener;
-        synchronized (mutationLock) {
-            add(c, type, priority, wrapper, generic && filter == null ? null : new DispatchGen.Target(c, receive, filter));
+        // Keep the Consumer accessible to DispatchGen while Forge owns registration and removal.
+        try {
+            addToListeners.invokeExact((Object) c, type, wrapper, priority);
+        } catch (Throwable error) {
+            FastEventBus.<RuntimeException>rethrow(error);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> void rethrow(Throwable error) throws E {
+        throw (E) error;
     }
 
     private static final class ConsumerListener implements IEventListener {
@@ -230,59 +193,12 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         }
     }
 
-    private static final class Registration {
-        final EventState state;
-        final int priority;
-        final IEventListener listener;
-        final DispatchGen.Target direct;
-        Registration previous;
-
-        Registration(EventState state, int priority, IEventListener listener, DispatchGen.Target direct) {
-            this.state = state;
-            this.priority = priority;
-            this.listener = listener;
-            this.direct = direct;
-        }
-    }
-
-    private void add(Object target, Class<?> type, EventPriority priority, IEventListener listener, DispatchGen.Target direct) {
-        EventState state = stateFor(type);
-        int index = priority.ordinal();
-        Registration record = new Registration(state, index, listener, direct);
-        if (state.priorities[index] == null) state.priorities[index] = new LinkedHashMap<>();
-        state.priorities[index].put(listener, record);
-        record.previous = registrations.put(target, record);
-        state.invalidate(null);
-    }
-
-    @Override
-    public void unregister(Object target) {
-        synchronized (mutationLock) {
-            Registration first = registrations.remove(Objects.requireNonNull(target));
-            if (first == null) return;
-            ReferenceOpenHashSet<EventState> visited = first.previous == null ? null : new ReferenceOpenHashSet<>(4);
-            for (Registration record = first; record != null; record = record.previous) {
-                EventState state = record.state;
-                var bucket = state.priorities[record.priority];
-                bucket.remove(record.listener);
-                if (bucket.isEmpty()) state.priorities[record.priority] = null;
-                state.invalidate(visited);
-            }
-        }
-    }
-
     EventState stateFor(Class<?> type) {
-        EventState cached = states.get(type);
-        if (cached != null) return cached;
-        synchronized (mutationLock) {
-            cached = states.get(type);
-            if (cached != null) return cached;
-            EventState parent = type == Event.class ? null : stateFor(type.getSuperclass());
-            EventState created = new EventState(this, type, parent);
-            if (parent != null) parent.children.add(created);
-            states.put(type, created);
-            return created;
-        }
+        return states.get(type);
+    }
+
+    private IEventListener[] listeners(Event event) {
+        return event.getListenerList().getListeners(busId);
     }
 
     @Override
@@ -295,14 +211,8 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         return !shutdown && dispatchWrapped(event, invoker, stateFor(event.getClass()));
     }
 
-    @Override
-    public void handleException(IEventBus bus, Event event, IEventListener[] listeners, int index, Throwable thrown) {
-        LOGGER.error(() -> new EventBusErrorMessage(event, index, listeners, thrown));
-    }
-
     static boolean dispatch(Event event, EventState state) {
-        Snapshot snapshot = state.snapshot;
-        if (snapshot == null) snapshot = state.resolve();
+        Snapshot snapshot = state.current(event);
         try {
             return switch (snapshot.mode) {
                 case Snapshot.EMPTY -> event.isCanceled();
@@ -316,8 +226,7 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
     }
 
     static boolean dispatchWrapped(Event event, IEventBusInvokeDispatcher invoker, EventState state) {
-        Snapshot snapshot = state.snapshot;
-        if (snapshot == null) snapshot = state.resolve();
+        Snapshot snapshot = state.current(event);
         try {
             return snapshot.mode == Snapshot.GENERATED
                     ? snapshot.dispatcher.dispatchAndCancelled(event, invoker) : snapshot.loopWrapped(event, invoker);
@@ -339,21 +248,18 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         private static final AtomicIntegerFieldUpdater<Snapshot> POSTS =
                 AtomicIntegerFieldUpdater.newUpdater(Snapshot.class, "postCount");
         final byte mode;
-        final DispatchGen.Target[] targets;
         final IEventListener[] original;
         final Dispatcher dispatcher;
         volatile int postCount;
 
-        Snapshot(EventState state, IEventListener[] original, DispatchGen.Target[] targets) {
+        Snapshot(EventState state, IEventListener[] original) {
             this.original = original;
-            this.targets = targets;
             mode = original.length == 0 ? EMPTY : state.permanentFallback ? LOOP : WARMUP;
             dispatcher = null;
         }
 
         private Snapshot(Snapshot source, Dispatcher compiled) {
             original = source.original;
-            targets = null;
             dispatcher = compiled;
             mode = compiled == null ? LOOP : GENERATED;
             postCount = THRESHOLD;
@@ -363,6 +269,12 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
             if (POSTS.incrementAndGet(this) == THRESHOLD && state.snapshot == this) {
                 Dispatcher compiled = null;
                 try {
+                    var targets = new DispatchGen.Target[original.length];
+                    for (int i = 0; i < original.length; i++) {
+                        if (original[i] instanceof ConsumerListener listener && (!listener.generic || listener.filter != null)) {
+                            targets[i] = new DispatchGen.Target(listener.callback, listener.receive, listener.filter);
+                        }
+                    }
                     compiled = DispatchGen.create(original, targets, state.cancellable);
                 } catch (RuntimeException | LinkageError failure) {
                     LOGGER.warn("[FastEvents] Cannot generate dispatcher for {}; using listener loop", state.type, failure);
@@ -370,7 +282,7 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
                 FastEventBus bus = state.owner;
                 int active;
                 long total;
-                synchronized (bus.mutationLock) {
+                synchronized (bus) {
                     if (state.snapshot == this) {
                         if (compiled != null) {
                             state.generationCount++;
@@ -436,61 +348,36 @@ public final class FastEventBus implements IEventBus, IEventExceptionHandler {
         private static final long WINDOW = 60_000_000_000L;
         final FastEventBus owner;
         final Class<?> type;
-        final EventState parent;
         final boolean cancellable;
-        @SuppressWarnings("unchecked")
-        final LinkedHashMap<IEventListener, Registration>[] priorities =
-                (LinkedHashMap<IEventListener, Registration>[]) new LinkedHashMap<?, ?>[PRIORITIES.length];
-        final List<EventState> children = new ArrayList<>();
         volatile Snapshot snapshot;
         int generationCount, invalidationCount;
         long older, previous;
         boolean permanentFallback;
 
-        EventState(FastEventBus owner, Class<?> type, EventState parent) {
-            this.parent = parent;
+        EventState(FastEventBus owner, Class<?> type) {
             this.cancellable = cancellable(type);
             this.owner = owner;
             this.type = type;
         }
 
-        void invalidate(Set<EventState> visited) {
-            if (visited != null && !visited.add(this)) return;
-            Snapshot current = snapshot;
-            if (current != null && current.mode == Snapshot.GENERATED) {
-                owner.activeDispatchers--;
-                long now = System.nanoTime();
-                if (invalidationCount >= 2 && now - older <= WINDOW) permanentFallback = true;
-                older = previous;
-                previous = now;
-                invalidationCount++;
-            }
-            snapshot = null;
-            for (EventState child : children) child.invalidate(visited);
-        }
-
-        Snapshot resolve() {
-            synchronized (owner.mutationLock) {
-                Snapshot cached = snapshot;
-                if (cached != null) return cached;
-                var ordered = new ArrayList<IEventListener>();
-                var targets = new ArrayList<DispatchGen.Target>();
-                for (EventPriority priority : PRIORITIES) {
-                    int start = ordered.size();
-                    for (EventState level = this; level != null; level = level.parent) {
-                        var bucket = level.priorities[priority.ordinal()];
-                        if (bucket == null) continue;
-                        if (ordered.size() == start && owner.phases.contains(priority)) {
-                            ordered.add(priority);
-                            targets.add(null);
-                        }
-                        for (Registration record : bucket.values()) {
-                            ordered.add(record.listener);
-                            targets.add(record.direct);
-                        }
-                    }
+        Snapshot current(Event event) {
+            Snapshot cached = snapshot;
+            IEventListener[] original = owner.listeners(event);
+            if (cached != null && cached.original == original) return cached;
+            synchronized (owner) {
+                if (snapshot != cached) {
+                    original = owner.listeners(event);
+                    if (snapshot.original == original) return snapshot;
                 }
-                return snapshot = new Snapshot(this, ordered.toArray(IEventListener[]::new), targets.toArray(DispatchGen.Target[]::new));
+                if (snapshot != null && snapshot.mode == Snapshot.GENERATED) {
+                    owner.activeDispatchers--;
+                    long now = System.nanoTime();
+                    if (invalidationCount >= 2 && now - older <= WINDOW) permanentFallback = true;
+                    older = previous;
+                    previous = now;
+                    invalidationCount++;
+                }
+                return snapshot = new Snapshot(this, original);
             }
         }
     }

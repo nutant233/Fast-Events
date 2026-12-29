@@ -40,7 +40,7 @@ public final class IndependentBusCheck implements IEventExceptionHandler {
         saved = optimized ? FastEventBus.build(builder) : builder.build();
         fast = optimized ? (FastEventBus) saved : null;
         if (optimized) {
-            check(!(saved instanceof EventBus) && saved instanceof IEventExceptionHandler, "independent bus type");
+            check(saved instanceof EventBus && saved instanceof IEventExceptionHandler, "Forge bus type");
             check(saved == FastDispatch.BUS, "saved bus differs from rewritten post target");
         }
     }

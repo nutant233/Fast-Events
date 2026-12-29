@@ -57,13 +57,7 @@ public final class GnetumCompatibilityCheck extends ClassLoader {
         IEventBus bus = MinecraftForge.EVENT_BUS;
         try (var jar = new JarFile(args[0])) {
             Class<?> helper = loader.define(read(jar, HELPER));
-            try {
-                helper.getMethod("isShutdown").invoke(null);
-                throw new AssertionError("expected original cast failure");
-            } catch (InvocationTargetException expected) {
-                if (!(expected.getCause() instanceof ClassCastException)) throw expected;
-                System.out.println("Reproduced: " + expected.getCause());
-            }
+            check(!(boolean) helper.getMethod("isShutdown").invoke(null), "native EventBus access");
             loader.stub("me/decce/gnetum/Gnetum");
             loader.stub("com/mojang/blaze3d/vertex/PoseStack");
             loader.stub("net/minecraftforge/client/event/RenderGuiOverlayEvent");

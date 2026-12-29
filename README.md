@@ -1,6 +1,6 @@
 # Fast-Events
 
-[中文](README.zh-CN.md) · **Minecraft 1.20.1 · Forge 47.x · Java 17**
+[简体中文](README.zh-CN.md) · **Minecraft 1.20.1 · Forge 47.x · Java 17**
 
 Every tick, Forge calls mods that listen for game updates. One might check an equipped item, another might update a status effect. Even when both return immediately, Forge still spends time calling them.
 
@@ -16,7 +16,7 @@ Mods still register and remove listeners through Forge as usual. Changes take ef
 
 Search the game log for `[FastEvents] Generated` to see which events have a dispatcher. `listeners` counts listeners for that event, `active` counts dispatchers currently in use, and `total` counts all dispatchers generated since startup.
 
-Fast-Events implements `IEventBus` directly. Mods that cast `MinecraftForge.EVENT_BUS` to Forge’s concrete `EventBus` class may fail.
+`FastEventBus` extends Forge’s `EventBus`. Each post reads the cached array from Forge’s `ListenerList`, which handles priority ordering and inherited listeners. When Forge returns a different array, Fast-Events discards the old dispatcher and starts counting posts again.
 
 ### What does the generated code look like?
 

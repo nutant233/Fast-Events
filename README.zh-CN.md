@@ -16,7 +16,7 @@ Fast-Events 用 `FastEventBus` 替换 `MinecraftForge.EVENT_BUS`。前 99 次普
 
 在游戏日志里搜索 `[FastEvents] Generated`，就能看到哪些事件已生成分发器。`listeners` 是该事件的监听器数，`active` 是当前生效的分发器数，`total` 是本次启动以来生成的总数。
 
-模组如果把 `MinecraftForge.EVENT_BUS` 强制转换成 Forge 的 `EventBus` 类，可能会报错。Fast-Events 实现的是 `IEventBus` 接口。
+`FastEventBus` 继承 Forge 的 `EventBus`。每次发布直接读取 Forge 的 `ListenerList` 缓存数组，优先级排序和父类监听器合并都由 Forge 负责。Forge 返回新数组时，Fast-Events 会丢弃旧分发器并重新统计发布次数。
 
 ### 生成的代码长什么样？
 

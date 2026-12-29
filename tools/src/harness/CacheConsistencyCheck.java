@@ -4,6 +4,7 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.eventbus.api.IEventListener;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import java.util.concurrent.TimeUnit;
@@ -26,8 +27,9 @@ public final class CacheConsistencyCheck {
         @SubscribeEvent public void onParent(Parent event) { hits++; }
     }
 
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) throws Exception {
         lateListeners();
+        nativeListChanges();
         generationAndFallback();
         concurrentRegistration();
         System.out.println("CACHE CONSISTENCY CHECK PASSED");
@@ -60,6 +62,23 @@ public final class CacheConsistencyCheck {
         check(state == BUS.stateFor(Child.class), "event state identity changed");
     }
 
+    private static void nativeListChanges() throws ReflectiveOperationException {
+        var field = net.minecraftforge.eventbus.EventBus.class.getDeclaredField("busID");
+        field.setAccessible(true);
+        int id = field.getInt(BUS);
+        var list = new Child().getListenerList();
+        var holder = FastDispatch.holder();
+        AtomicInteger calls = new AtomicInteger();
+        IEventListener listener = event -> calls.incrementAndGet();
+        list.register(id, EventPriority.NORMAL, listener);
+        for (int i = 0; i < 100; i++) FastDispatch.postFixed(new Child(), holder);
+        var snapshot = BUS.stateFor(Child.class).snapshot;
+        check(snapshot.original == list.getListeners(id) && snapshot.dispatcher != null, "native array not reused");
+        list.unregister(id, listener);
+        FastDispatch.postFixed(new Child(), holder);
+        check(calls.get() == 100, "direct removal left a stale dispatcher");
+    }
+
     private static void generationAndFallback() {
         var holder = FastDispatch.holder();
         var fixed = FastDispatch.holder();
@@ -86,6 +105,7 @@ public final class CacheConsistencyCheck {
             if (round == 2) state.older = System.nanoTime() - TimeUnit.SECONDS.toNanos(61);
             if (round % 2 == 0) SAVED.addListener(EventPriority.NORMAL, false, Hot.class, extra);
             else SAVED.unregister(extra);
+            state.current(new Hot());
             check(state.invalidationCount == round + 1, "generated snapshot invalidation count");
             check(state.permanentFallback == (round == 3), "rolling 60s window, round " + round);
         }
