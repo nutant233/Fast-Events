@@ -18,6 +18,10 @@ neoForge {
     runs {
         client {
             client()
+            gameDirectory = file('run/neo-client')
+            if (project.hasProperty('smokeWorld')) {
+                programArguments.addAll '--quickPlaySingleplayer', project.smokeWorld
+            }
         }
 
         server {
@@ -30,9 +34,15 @@ neoForge {
         }
     }
 
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
+}
+
+tasks.named('runClient') {
+    dependsOn tasks.named('jar')
+    doFirst {
+        copy {
+            from tasks.named('jar').get().archiveFile
+            into 'run/neo-client/mods'
+            rename { 'fastevents.jar' }
         }
     }
 }
@@ -55,10 +65,9 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
     into "build/generated/sources/modMetadata"
 }
 
-sourceSets.main.resources.srcDir generateModMetadata
-neoForge.ideSyncTask generateModMetadata
-
 jar {
+    // Only the packaged launch service should be discovered in the client.
+    from generateModMetadata
     manifest {
         attributes(
                 'Specification-Title': 'FastEvents',
