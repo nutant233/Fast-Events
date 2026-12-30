@@ -78,7 +78,8 @@ public final class PostCallRewriter {
 
             SourceValue busSource = receiver(frame, call.desc);
             if (!isForgeBus(busSource)) continue;
-            method.instructions.remove(busSource.insns.iterator().next());
+            // Keep MinecraftForge initialization ahead of the event argument on the first post.
+            method.instructions.insert(busSource.insns.iterator().next(), new InsnNode(Opcodes.POP));
 
             final String fieldName = holderName(method, this.holders++);
             addHolderField(classNode, fieldName);

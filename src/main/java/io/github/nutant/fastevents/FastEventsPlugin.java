@@ -4,7 +4,8 @@ import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.objectweb.asm.Type;
-import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.*;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -18,7 +19,9 @@ public final class FastEventsPlugin implements ILaunchPluginService {
     private static final EnumSet<Phase> HANDLE = EnumSet.of(Phase.AFTER);
     private static final EnumSet<Phase> SKIP = EnumSet.noneOf(Phase.class);
 
-    /** Internal-name prefixes that are left alone, from {@code -Dfastevents.exclude=a.b,c.d}. */
+    /**
+     * Internal-name prefixes that are left alone, from {@code -Dfastevents.exclude=a.b,c.d}.
+     */
     private static final String[] EXCLUDED = excluded();
 
     private static String[] excluded() {
@@ -57,18 +60,61 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         if (isEmpty) return SKIP;
         final String internalName = classType.getInternalName();
         if (internalName.indexOf('/') < 0) return SKIP;
-        if (!PostCallRewriter.BUS_OWNER.equals(internalName) && EXCLUDED.length > 0 && isExcluded(internalName)) return SKIP;
+        if (!PostCallRewriter.BUS_OWNER.equals(internalName) && EXCLUDED.length > 0 && isExcluded(internalName))
+            return SKIP;
         return HANDLE;
     }
 
     @Override
     public int processClassWithFlags(final Phase phase, final ClassNode classNode, final Type classType, final String reason) {
         if (ForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
-        if (!PostCallRewriter.referencesBus(classNode)) return ComputeFlags.NO_REWRITE;
-        final PostCallRewriter rewriter = new PostCallRewriter();
-        final int changed = rewriter.rewrite(classNode);
-        if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        // Branches inside constructor arguments used to carry the bus receiver on the stack.
-        return ComputeFlags.COMPUTE_FRAMES;
+        boolean cached = cacheListenerList(classNode);
+        if (PostCallRewriter.referencesBus(classNode) && new PostCallRewriter().rewrite(classNode) > 0) {
+            // Argument branches no longer carry the bus receiver on the stack.
+            return ComputeFlags.COMPUTE_FRAMES;
+        }
+        return cached ? ComputeFlags.COMPUTE_MAXS : ComputeFlags.NO_REWRITE;
+    }
+
+    private static final String LIST = "net/minecraftforge/eventbus/ListenerList";
+    private static final String CACHED = "io/github/nutant/fastevents/CachedListenerList";
+
+    static boolean cacheListenerList(ClassNode node) {
+        MethodNode init = null;
+        String field = null;
+        for (var method : node.methods) {
+            if (method.name.equals("<clinit>")) init = method;
+            if (method.name.equals("getListenerList") && method.desc.equals("()L" + LIST + ";")) {
+                // Fixed sites reuse this list, so the getter must return the same field unconditionally.
+                var insn = method.instructions.getFirst();
+                while (insn != null && insn.getOpcode() < 0) insn = insn.getNext();
+                if (!(insn instanceof FieldInsnNode read) || read.getOpcode() != Opcodes.GETSTATIC
+                        || !read.owner.equals(node.name) || !read.desc.equals("L" + LIST + ";")) return false;
+                insn = read.getNext();
+                while (insn != null && insn.getOpcode() < 0) insn = insn.getNext();
+                if (insn == null || insn.getOpcode() != Opcodes.ARETURN) return false;
+                for (var f : node.fields) {
+                    if (f.name.equals(read.name) && (f.access & Opcodes.ACC_FINAL) != 0) field = read.name;
+                }
+            }
+        }
+        if (init == null || field == null) return false;
+        // Forge emits NEW, DUP, LDC, getSuperclass, getListenerList, <init>, PUTSTATIC.
+        for (var insn : init.instructions) {
+            if (!(insn instanceof FieldInsnNode store) || store.getOpcode() != Opcodes.PUTSTATIC
+                    || !store.owner.equals(node.name) || !store.name.equals(field)) continue;
+            if (store.getPrevious() instanceof MethodInsnNode ctor && ctor.owner.equals(LIST)
+                    && ctor.name.equals("<init>") && ctor.desc.equals("(L" + LIST + ";)V")
+                    && ctor.getPrevious() instanceof MethodInsnNode helper && helper.name.equals("getListenerList")
+                    && helper.getPrevious() instanceof MethodInsnNode parent && parent.name.equals("getSuperclass")
+                    && parent.getPrevious() instanceof LdcInsnNode type && type.cst.equals(Type.getObjectType(node.name))
+                    && type.getPrevious().getOpcode() == Opcodes.DUP
+                    && type.getPrevious().getPrevious() instanceof TypeInsnNode alloc
+                    && alloc.getOpcode() == Opcodes.NEW && alloc.desc.equals(LIST)) {
+                alloc.desc = ctor.owner = CACHED;
+                return true;
+            }
+        }
+        return false;
     }
 }

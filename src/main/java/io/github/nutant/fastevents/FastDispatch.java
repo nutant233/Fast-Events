@@ -1,13 +1,17 @@
 package io.github.nutant.fastevents;
 
+import net.minecraftforge.eventbus.ListenerList;
 import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.IEventBusInvokeDispatcher;
 
-/** Call sites retain stable states, never snapshots or generated listeners. */
+/**
+ * Call sites retain stable states, never snapshots or generated listeners.
+ */
 public final class FastDispatch {
     static FastEventBus BUS;
 
-    private FastDispatch() {}
+    private FastDispatch() {
+    }
 
     public static Holder holder() {
         return new Holder();
@@ -15,19 +19,36 @@ public final class FastDispatch {
 
     public static boolean post(Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
-        return FastEventBus.dispatch(event, holder.state(BUS, event.getClass()));
+        ListenerList list = event.getListenerList();
+        return FastEventBus.dispatch(event, holder.state(BUS, event.getClass(), list), list);
     }
 
     public static boolean postFixed(Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
-        FastEventBus.EventState state = (FastEventBus.EventState) holder.cache;
-        if (state == null) holder.cache = state = BUS.stateFor(event.getClass());
-        return FastEventBus.dispatch(event, state);
+        Object cached = holder.cache;
+        if (cached instanceof Fixed fixed) {
+            var state = fixed.state;
+            var snapshot = state.snapshot;
+            if (snapshot == null || snapshot.original != CachedListenerList.listeners(fixed.slot))
+                snapshot = state.refresh(fixed.list);
+            return FastEventBus.dispatch(event, state, snapshot);
+        }
+        var list = event.getListenerList();
+        var state = (FastEventBus.EventState) cached;
+        if (state == null) {
+            state = BUS.stateFor(event.getClass());
+            holder.cache = list instanceof CachedListenerList stable
+                    ? new Fixed(state, stable, stable.slot(state.busId)) : state;
+        }
+        return FastEventBus.dispatch(event, state, list);
     }
+
+    private record Fixed(FastEventBus.EventState state, CachedListenerList list, Object slot) {}
 
     public static boolean postWrapped(Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
         if (FastEventBus.shutdown) return false;
-        return FastEventBus.dispatchWrapped(event, invoker, holder.state(BUS, event.getClass()));
+        ListenerList list = event.getListenerList();
+        return FastEventBus.dispatchWrapped(event, invoker, holder.state(BUS, event.getClass(), list), list);
     }
 
     public static int debugDispatchers() {
@@ -39,7 +60,12 @@ public final class FastDispatch {
         private static final Object MANY = new Object();
         volatile Object cache;
 
-        FastEventBus.EventState state(FastEventBus bus, Class<?> type) {
+        FastEventBus.EventState state(FastEventBus bus, Class<?> type, ListenerList list) {
+            if (list instanceof CachedListenerList cached) return cached.stateFor(bus, type);
+            return fallback(bus, type);
+        }
+
+        private FastEventBus.EventState fallback(FastEventBus bus, Class<?> type) {
             Object current = cache;
             if (current instanceof FastEventBus.EventState single) {
                 if (single.type == type) return single;
