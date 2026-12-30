@@ -1,0 +1,30 @@
+<p><strong>Fast-Events reduces the time Forge and NeoForge spend notifying mods when something happens in Minecraft.</strong> It works on clients and servers, with no configuration required.</p>
+
+<h2>Where does it help?</h2>
+<p>Picture a busy factory. A machine might send an event before and after each update. When a batch finishes, it might send more events as it produces and transfers items. Now imagine hundreds of machines finishing on the same tick.</p>
+
+<p>Each event needs to reach every mod listening for it. Even when most mods check one condition and immediately return, calling them thousands of times adds up. Fast-Events speeds up that part of the work. The mods still run their own code.</p>
+
+<h2>How much time can it save?</h2>
+<p>In a local <strong>Forge 1.20.1</strong> benchmark with eight <code>@SubscribeEvent</code> listeners, sending one event to all eight took <strong>73.83 ns with Forge</strong> and <strong>20.88 ns with Fast-Events</strong> after warmup. Each listener simply incremented a counter.</p>
+
+<p>For a factory with 1,000 machines, we can estimate the savings from those paired runs. Assume each event reaches eight similar listeners on the main game event bus.</p>
+<ul>
+  <li>On a <strong>regular tick</strong>, two events per machine give 2,000 events, saving about <strong>0.10 ms</strong>.</li>
+  <li>On a <strong>busy tick</strong>, eight extra events per machine bring the total to 10,000, saving about <strong>0.50 ms</strong> on that tick.</li>
+</ul>
+<p>These estimates cover event delivery alone. Actual FPS and tick times depend on your modpack. If rendering or the work inside each mod takes most of the time, the difference may be hard to notice.</p>
+
+<h2>How does it work?</h2>
+<p>Most mods register their listeners during loading. When the same event fires 100 times with the same listeners, Fast-Events generates code to call them in order. All machines that send that event reuse the same code. If a mod adds or removes a listener, the next event uses the updated list.</p>
+
+<h2>Installation</h2>
+<p>Choose the file that matches your Minecraft version and mod loader. Place the JAR in the <code>mods</code> folder of the client or server you want to optimize, then restart.</p>
+<ul>
+  <li><strong>Forge</strong> for Minecraft 1.16.5, 1.18.2, 1.19.2 and 1.20.1</li>
+  <li><strong>NeoForge 21.1.169 or later</strong> for Minecraft 1.21.1</li>
+</ul>
+
+<p>Fast-Events optimizes the main game event bus. Mods that replace that bus or rely on its internal implementation may conflict. If you encounter a problem, try the same steps without Fast-Events and <a href="https://github.com/nutant233/Fast-Events/issues">report the issue</a> with your loader version, mod list and game log.</p>
+
+<p><a href="https://github.com/nutant233/Fast-Events/tree/forge/1.20.1">Forge benchmarks and source code</a> &middot; <a href="https://github.com/nutant233/Fast-Events/tree/neoforge/1.21.1">NeoForge benchmarks and source code</a></p>
