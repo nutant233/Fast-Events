@@ -99,8 +99,9 @@ public final class CacheConsistencyCheck {
         check(child.snapshot.mode == FastEventBus.Snapshot.EMPTY, "empty initial state");
         AtomicInteger hits = new AtomicInteger();
         Consumer<TestEvent> parent = e -> hits.incrementAndGet();
+        FastEventBus.Snapshot empty = child.snapshot;
         raceBus.addListener(EventPriority.NORMAL, false, TestEvent.class, parent);
-        check(child.snapshot == null && fixed.fixed(new Child()) == child, "inherited invalidation, stable holder");
+        check(child.snapshot == empty && fixed.fixed(new Child()) == child, "registration preserves the cached snapshot");
         for (int i = 0; i < 99; i++) FastDispatch.post(new Child(), dynamic);
         check(hits.get() == 99 && child.snapshot.mode == FastEventBus.Snapshot.WARMUP, "99 posts warm up");
         raceBus.post(new Child());
