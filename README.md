@@ -1,6 +1,6 @@
 # Fast-Events
 
-[中文](README.zh-CN.md) · Minecraft 1.21.1 · NeoForge 21.1.169 or later · Java 21
+[简体中文](README.zh-CN.md) · Minecraft 1.21.1 · NeoForge 21.1.169 or later · Java 21
 
 Fast-Events reduces the time NeoForge spends calling mods that listen for game events. With ten players online at 20 TPS, an event that fires once per player per tick goes out 200 times a second.
 
@@ -15,6 +15,12 @@ Suppose eight mods listen for player ticks. NeoForge walks the list and calls ea
 Fast-Events walks the list for the first 99 posts. If the list stays the same, on the 100th post it generates code that calls those eight listeners in order. Later posts reuse that code. Events that rarely fire never pay the cost of generating it.
 
 When a mod adds or removes a listener, the next post uses the updated list. This works even if the mod saved a reference to `NeoForge.EVENT_BUS` earlier. If changes invalidate generated code three times in a minute, Fast-Events uses the loop for that event type until the game or server restarts.
+
+## How much time could a busy tick save?
+
+Many tick events come in pairs, before and after an update. Mods may also post events when machines finish recipes or transfer items. With stable listeners, all machines reuse the dispatcher for each event type. Mods usually register listeners during loading and rarely change them during play.
+
+Suppose 1,000 machines each post two events per tick on `NeoForge.EVENT_BUS`. If all finish a batch together and each posts eight extra events, the count rises from 2,000 to **10,000 posts in that tick**. With eight `@SubscribeEvent` methods per post and call-site caching, the benchmark below suggests savings of about **0.047 ms on a regular tick** and **0.24 ms on that busy tick**. These are estimates for dispatch alone.
 
 ### What does the generated code look like?
 
