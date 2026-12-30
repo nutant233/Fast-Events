@@ -1,6 +1,9 @@
 package harness;
 
+import io.github.nutant.fastevents.CachedListenerList;
 import io.github.nutant.fastevents.FastDispatch;
+import io.github.nutant.fastevents.FastEventBus;
+import net.minecraftforge.eventbus.ListenerList;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.BusBuilder;
 import net.minecraftforge.eventbus.api.Event;
@@ -16,6 +19,10 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * 一次 JVM 只测一个场景。之前把多个场景放同一个 JVM 里跑，共享的 invoke 调用点会被
@@ -23,287 +30,197 @@ import java.lang.reflect.Method;
  */
 public final class Bench {
 
+    private static final int WARMUP = Integer.getInteger("bench.warmup", 6);
+    private static final int ROUNDS = Integer.getInteger("bench.rounds", 7);
+    private static final int POSTS = Integer.getInteger("bench.posts", 2_000_000);
+    private static final long WINDOW = Long.getLong("bench.windowMs", 0) * 1_000_000L;
+    private static final long[] startsUs = new long[ROUNDS];
+    private static final long[] operations = new long[ROUNDS];
+    private static boolean plainList;
+    private static String which;
     private static long sink;
     private static Object escape;
 
-    public static void main(final String[] args) {
-        final String which = args.length > 0 ? args[0] : "eight-native";
-        final IEventBus bus = which.endsWith("-native") ? BusBuilder.builder().build() : MinecraftForge.EVENT_BUS;
-        final FastDispatch.Holder eightHolder = FastDispatch.holder();
-        final FastDispatch.Holder fastEightHolder = FastDispatch.holder();
-        final FastDispatch.Holder markedHolder = FastDispatch.holder();
-        final FastDispatch.Holder asmHolder = FastDispatch.holder();
-        final FastDispatch.Holder arg1Holder = FastDispatch.holder();
-        final FastDispatch.Holder genericHolder = FastDispatch.holder();
-
-        for (int i = 0; i < 8; i++) {
-            bus.addListener(EventPriority.NORMAL, false, EightEvent.class, e -> sink += 1);
+    public static void main(String[] args) {
+        which = args.length > 0 ? args[0] : "eight-native";
+        boolean nativeBus = which.endsWith("-native");
+        plainList = nativeBus || which.endsWith("-plain") || Boolean.getBoolean("bench.plainList");
+        if (which.equals("generation-first") || which.equals("generation-warm")) {
+            generation(which.equals("generation-first"));
+            return;
         }
-        for (int i = 0; i < 8; i++) {
-            bus.addListener(EventPriority.NORMAL, false, FastEightEvent.class, e -> sink += 1);
-        }
-        bus.register(new AsmListener());
-        bus.register(new Generic8());
-        final Arg1Listener arg1 = new Arg1Listener();
-        bus.addListener(arg1::a);
-        bus.addListener(arg1::b);
-        bus.addListener(arg1::c);
-        bus.addListener(arg1::d);
-        bus.addListener(arg1::e);
-        bus.addListener(arg1::f);
-        bus.addListener(arg1::g);
-        bus.addListener(arg1::h);
-        final Nat1Listener nat1 = new Nat1Listener();
-        bus.addListener(nat1::a);
-        bus.addListener(nat1::b);
-        bus.addListener(nat1::c);
-        bus.addListener(nat1::d);
-        bus.addListener(nat1::e);
-        bus.addListener(nat1::f);
-        bus.addListener(nat1::g);
-        bus.addListener(nat1::h);
-        final EventPriority[] priorities = {
-                EventPriority.HIGHEST, EventPriority.HIGHEST, EventPriority.HIGH, EventPriority.HIGH,
-                EventPriority.NORMAL, EventPriority.NORMAL, EventPriority.LOW, EventPriority.LOWEST};
-        for (int i = 0; i < priorities.length; i++) {
-            bus.addListener(priorities[i], false, MarkedEvent.class, e -> sink += 1);
-        }
-
-        final int n = 4_000_000;
+        IEventBus bus = nativeBus ? BusBuilder.builder().build() : MinecraftForge.EVENT_BUS;
+        FastDispatch.Holder holder = FastDispatch.holder();
         switch (which) {
-            case "eight-native" -> time("EventBus.post, 8 consumer listeners", n, () -> {
-                if (bus.post(new EightEvent())) sink += 1;
+            case "empty-native", "empty-fast", "empty-fixed" -> posts(1, 0, switch (which) {
+                case "empty-native" -> () -> { if (bus.post(new EmptyEvent())) sink++; };
+                case "empty-fixed" -> () -> { if (FastDispatch.postFixed(new EmptyEvent(), holder)) sink++; };
+                default -> () -> { if (FastDispatch.post(new EmptyEvent(), holder)) sink++; };
             });
-            case "eight-fast" -> time("FastDispatch.postFixed, 8 consumer listeners", n, () -> {
-                if (FastDispatch.postFixed(new FastEightEvent(), fastEightHolder)) sink += 1;
+            case "one-native", "one-fast", "one-fixed" -> {
+                bus.addListener(EventPriority.NORMAL, false, OneEvent.class, e -> sink++);
+                posts(1, 1, switch (which) {
+                    case "one-native" -> () -> { if (bus.post(new OneEvent())) sink++; };
+                    case "one-fixed" -> () -> { if (FastDispatch.postFixed(new OneEvent(), holder)) sink++; };
+                    default -> () -> { if (FastDispatch.post(new OneEvent(), holder)) sink++; };
+                });
+            }
+            case "eight-native", "eight-fast", "eight-dispatch-only", "eight-bus", "eight-plain" -> {
+                registerEight(bus);
+                posts(1, 8, switch (which) {
+                    case "eight-native", "eight-bus" -> () -> { if (bus.post(new EightEvent())) sink++; };
+                    case "eight-fast" -> () -> { if (FastDispatch.postFixed(new EightEvent(), holder)) sink++; };
+                    default -> () -> { if (FastDispatch.post(new EightEvent(), holder)) sink++; };
+                });
+            }
+            case "eight-markers-native", "eight-markers" -> {
+                for (EventPriority priority : new EventPriority[]{
+                        EventPriority.HIGHEST, EventPriority.HIGHEST, EventPriority.HIGH, EventPriority.HIGH,
+                        EventPriority.NORMAL, EventPriority.NORMAL, EventPriority.LOW, EventPriority.LOWEST}) {
+                    bus.addListener(priority, false, MarkedEvent.class, e -> sink++);
+                }
+                posts(1, 8, nativeBus
+                        ? () -> { if (bus.post(new MarkedEvent())) sink++; }
+                        : () -> { if (FastDispatch.post(new MarkedEvent(), holder)) sink++; });
+            }
+            case "asm-native", "asm-fast" -> {
+                bus.register(new AsmListener());
+                posts(1, 8, nativeBus
+                        ? () -> { if (bus.post(new AsmEvent())) sink++; }
+                        : () -> { if (FastDispatch.post(new AsmEvent(), holder)) sink++; });
+            }
+            case "arg1-native", "arg1-fast" -> {
+                Arg1Listener listener = new Arg1Listener();
+                bus.addListener(listener::a);
+                bus.addListener(listener::b);
+                bus.addListener(listener::c);
+                bus.addListener(listener::d);
+                bus.addListener(listener::e);
+                bus.addListener(listener::f);
+                bus.addListener(listener::g);
+                bus.addListener(listener::h);
+                posts(1, 8, nativeBus
+                        ? () -> { if (bus.post(new Arg1Event())) sink++; }
+                        : () -> { if (FastDispatch.post(new Arg1Event(), holder)) sink++; });
+            }
+            case "generic-native", "generic-fast", "generic-miss-native", "generic-miss-fast" -> {
+                bus.register(new Generic8());
+                boolean miss = which.startsWith("generic-miss");
+                Class<?> filter = miss ? Integer.class : String.class;
+                posts(1, miss ? 0 : 8, nativeBus
+                        ? () -> { if (bus.post(new GenericBenchEvent<>(filter))) sink++; }
+                        : () -> { if (FastDispatch.post(new GenericBenchEvent<>(filter), holder)) sink++; });
+            }
+            case "alloc" -> time("allocation", POSTS, 1, 1, () -> {
+                escape = new EightEvent();
+                sink++;
             });
-            case "eight-dispatch-only" -> time("FastDispatch.post, 8 EventBus listeners", n, () -> {
-                if (FastDispatch.post(new EightEvent(), eightHolder)) sink += 1;
-            });
-
-            case "eight-markers" -> time("FastDispatch.post, 8 listeners/5 priorities", n, () -> {
-                if (FastDispatch.post(new MarkedEvent(), markedHolder)) sink += 1;
-            });
-
-            case "alloc" -> time("new FastEightEvent() (escaped)", n, () -> {
-                escape = new FastEightEvent();
-                sink += 1;
-            });
-            case "asm-native" -> time("EventBus.post, 8 @SubscribeEvent listeners", n, () -> {
-                if (bus.post(new AsmEvent())) sink += 1;
-            });
-            case "asm-fast" -> time("FastDispatch.post, 8 @SubscribeEvent listeners", n, () -> {
-                if (FastDispatch.post(new AsmEvent(), asmHolder)) sink += 1;
-            });
-            case "arg1-native" -> time("EventBus.addListener(1-arg), 8 listeners", n, () -> {
-                if (bus.post(new Nat1Event())) sink += 1;
-            });
-            case "arg1-fast" -> time("FastDispatch.post (1-arg listener), 8 listeners", n, () -> {
-                if (FastDispatch.post(new Arg1Event(), arg1Holder)) sink += 1;
-            });
-            case "generic-native" -> time("EventBus.post, 8 filtered (generic) listeners", n, () -> {
-                if (bus.post(new GenericBenchEvent<>(String.class))) sink += 1;
-            });
-            case "generic-fast" -> time("FastDispatch.post, 8 filtered (generic) listeners", n, () -> {
-                if (FastDispatch.post(new GenericBenchEvent<>(String.class), genericHolder)) sink += 1;
-            });
-            case "asm-wrapper-gen" -> time("ASM listener class generation", 2_000, () -> {
+            // ClassLoaderFactory caches the wrapper by Method, including for subclasses.
+            case "asm-wrapper-gen", "asm-wrapper-cache" -> time("lookup", POSTS, 1, 1, () -> {
                 try {
-                    sink += NoCacheFactory.INSTANCE.wrapper(REG_METHOD) == null ? 0 : 1;
-                } catch (final Throwable t) {
+                    escape = WrapperFactory.INSTANCE.wrapper(REG_METHOD);
+                    sink++;
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            case "lambda-gen" -> time("creation", POSTS, 1, 1, () -> {
+                try {
+                    escape = (IEventListener) LAMBDA_FACTORY.invokeExact(new RegListener());
+                    sink++;
+                } catch (Throwable t) {
                     throw new RuntimeException(t);
                 }
             });
-            case "lambda-gen" -> time("LambdaMetafactory listener creation", 2_000, () -> {
-                try {
-                    final IEventListener listener = (IEventListener) LAMBDA_FACTORY.invokeExact(new RegListener());
-                    sink += listener == null ? 0 : 1;
-                } catch (final Throwable t) {
-                    throw new RuntimeException(t);
-                }
-            });
-            case "asm-parse" -> time("ASM ClassNode parse (per class)", 200_000, () -> {
-                try {
-                    new org.objectweb.asm.ClassReader(PARSE_BYTES)
-                            .accept(new org.objectweb.asm.tree.ClassNode(), 0);
-                    sink += 1;
-                } catch (final Throwable t) {
-                    throw new RuntimeException(t);
-                }
+            case "asm-parse" -> time("class", 10_000, 1, 1, () -> {
+                var node = new org.objectweb.asm.tree.ClassNode();
+                new org.objectweb.asm.ClassReader(PARSE_BYTES).accept(node, 0);
+                escape = node;
+                sink++;
             });
             case "wide-native", "wide-fast" -> {
-                final int count = args.length > 1 ? Integer.parseInt(args[1]) : 100;
-                final boolean fast = which.endsWith("fast");
+                int count = args.length > 1 ? Integer.parseInt(args[1]) : 100;
                 for (int i = 0; i < count; i++) {
-                    final Runnable noop = () -> sink += 1;
-                    bus.addListener(EventPriority.NORMAL, false, WideEvent.class, e -> noop.run());
+                    bus.addListener(EventPriority.NORMAL, false, WideEvent.class, e -> sink++);
                 }
-                final FastDispatch.Holder wideHolder = FastDispatch.holder();
-                final int iterations = 200_000;
-                if (fast) {
-                    time("FastDispatch.post, " + count + " listeners", iterations, () -> {
-                        if (FastDispatch.post(new WideEvent(), wideHolder)) sink += 1;
-                    });
-                } else {
-                    time("EventBus.post, " + count + " listeners", iterations, () -> {
-                        if (bus.post(new WideEvent())) sink += 1;
-                    });
-                }
+                time("post", POSTS / 10, 1, count, nativeBus
+                        ? () -> { if (bus.post(new WideEvent())) sink++; }
+                        : () -> { if (FastDispatch.post(new WideEvent(), holder)) sink++; });
             }
-            case "alt-native", "alt-shared", "alt-split" -> {
-                for (int i = 0; i < 8; i++) {
-                    bus.addListener(EventPriority.NORMAL, false, AltAEvent.class, e -> sink += 1);
-                    bus.addListener(EventPriority.NORMAL, false, AltBEvent.class, e -> sink += 1);
-                }
-                final FastDispatch.Holder shared = FastDispatch.holder();
-                final FastDispatch.Holder holderA = FastDispatch.holder();
-                final FastDispatch.Holder holderB = FastDispatch.holder();
-                time("alt two event classes: " + which, n, () -> {
-                    if ("alt-native".equals(which)) {
-                        if (bus.post(new AltAEvent())) sink += 1;
-                        if (bus.post(new AltBEvent())) sink += 1;
-                    } else if ("alt-shared".equals(which)) {
-                        if (FastDispatch.post(new AltAEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), shared)) sink += 1;
-                    } else {
-                        if (FastDispatch.post(new AltAEvent(), holderA)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), holderB)) sink += 1;
-                    }
-                });
-            }
-            case "alt3-native", "alt3-shared", "alt3-split" -> {
-                for (int i = 0; i < 8; i++) {
-                    bus.addListener(EventPriority.NORMAL, false, AltAEvent.class, e -> sink += 1);
-                    bus.addListener(EventPriority.NORMAL, false, AltBEvent.class, e -> sink += 1);
-                    bus.addListener(EventPriority.NORMAL, false, AltCEvent.class, e -> sink += 1);
-                }
-                final FastDispatch.Holder shared = FastDispatch.holder();
-                final FastDispatch.Holder holderA = FastDispatch.holder();
-                final FastDispatch.Holder holderB = FastDispatch.holder();
-                final FastDispatch.Holder holderC = FastDispatch.holder();
-                time("alt three event classes: " + which, n, () -> {
-                    if ("alt3-native".equals(which)) {
-                        if (bus.post(new AltAEvent())) sink += 1;
-                        if (bus.post(new AltBEvent())) sink += 1;
-                        if (bus.post(new AltCEvent())) sink += 1;
-                    } else if ("alt3-shared".equals(which)) {
-                        if (FastDispatch.post(new AltAEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltCEvent(), shared)) sink += 1;
-                    } else {
-                        if (FastDispatch.post(new AltAEvent(), holderA)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), holderB)) sink += 1;
-                        if (FastDispatch.post(new AltCEvent(), holderC)) sink += 1;
-                    }
-                });
-            }
-            case "one-native", "one-fast" -> {
-                bus.addListener(EventPriority.NORMAL, false, OneEvent.class, e -> sink += 1);
-                final FastDispatch.Holder holder = FastDispatch.holder();
-                time("one listener: " + which, n, () -> {
-                    if ("one-native".equals(which)) {
-                        if (bus.post(new OneEvent())) sink += 1;
-                    } else if (FastDispatch.post(new OneEvent(), holder)) sink += 1;
-                });
-            }
-            case "multi16-native", "multi16-shared", "multi16-split" -> {
-                for (final Class<? extends Event> type : MULTI_TYPES) {
-                    for (int i = 0; i < 2; i++) {
-                        bus.addListener(EventPriority.NORMAL, false, type, e -> sink += 1);
+            case "alt-native", "alt-shared", "alt-split", "alt3-native", "alt3-shared", "alt3-split",
+                    "multi16-native", "multi16-shared", "multi16-split", "multi16-plain" -> {
+                int types = which.startsWith("multi16") ? 16 : which.startsWith("alt3") ? 3 : 2;
+                int listeners = types == 16 ? 2 : 8;
+                FastDispatch.Holder[] holders = new FastDispatch.Holder[types];
+                for (int i = 0; i < types; i++) {
+                    holders[i] = which.endsWith("-split") ? FastDispatch.holder() : holder;
+                    for (int j = 0; j < listeners; j++) {
+                        bus.addListener(EventPriority.NORMAL, false, MULTI_TYPES[i], e -> sink++);
                     }
                 }
-                final FastDispatch.Holder shared = FastDispatch.holder();
-                final FastDispatch.Holder[] holders = new FastDispatch.Holder[MULTI_TYPES.length];
-                for (int i = 0; i < holders.length; i++) {
-                    holders[i] = FastDispatch.holder();
-                }
-                time("multi 16 event classes: " + which, n, () -> {
-                    for (int i = 0; i < MULTI_FACTORIES.length; i++) {
-                        final Event event = MULTI_FACTORIES[i].get();
-                        if ("multi16-native".equals(which)) {
-                            bus.post(event);
-                        } else if ("multi16-shared".equals(which)) {
-                            FastDispatch.post(event, shared);
-                        } else {
-                            FastDispatch.post(event, holders[i]);
-                        }
+                posts(types, listeners, nativeBus ? () -> {
+                    for (int i = 0; i < types; i++) {
+                        if (bus.post(MULTI_FACTORIES[i].get())) sink++;
+                    }
+                } : () -> {
+                    for (int i = 0; i < types; i++) {
+                        if (FastDispatch.post(MULTI_FACTORIES[i].get(), holders[i])) sink++;
                     }
                 });
             }
             case "churn-impact" -> {
-                // warm a few call sites, then let a mod subscribe/unsubscribe repeatedly and see whether the
-                // already built dispatchers survive and stay fast
-                final FastDispatch.Holder[] holders = new FastDispatch.Holder[8];
+                registerEight(bus);
+                FastDispatch.Holder[] holders = new FastDispatch.Holder[8];
                 for (int i = 0; i < holders.length; i++) {
                     holders[i] = FastDispatch.holder();
+                    for (int j = 0; j < 100; j++) FastDispatch.post(new EightEvent(), holders[i]);
                 }
-                final java.util.function.Consumer<EightEvent> warm = e -> sink += 1;
-                bus.addListener(EventPriority.NORMAL, false, EightEvent.class, warm);
-                for (final FastDispatch.Holder holder : holders) {
-                    for (int i = 0; i < 100; i++) FastDispatch.post(new EightEvent(), holder);
-                }
-                final int built = FastDispatch.debugDispatchers();
+                checkDispatchers(1);
+                Consumer<ChurnEvent> consumer = e -> sink++;
                 for (int round = 0; round < 200; round++) {
-                    final java.util.function.Consumer<ChurnEvent> consumer = e -> sink += 1;
                     bus.addListener(EventPriority.NORMAL, false, ChurnEvent.class, consumer);
                     bus.unregister(consumer);
                 }
-                final int after = FastDispatch.debugDispatchers();
-                time("re-post 8 cached call sites after 200 registrations", n, () -> {
-                    for (final FastDispatch.Holder holder : holders) {
-                        FastDispatch.post(new EightEvent(), holder);
-                    }
+                checkDispatchers(1);
+                posts(holders.length, 8, () -> {
+                    for (var site : holders) FastDispatch.post(new EightEvent(), site);
                 });
-                System.out.println("  dispatchers before=" + built + " after=" + after);
             }
-            case "dispatcher-churn" -> {
-                final int rounds = args.length > 1 ? Integer.parseInt(args[1]) : 500;
-                final java.lang.management.MemoryMXBean memory = java.lang.management.ManagementFactory.getMemoryMXBean();
-                final java.lang.management.ClassLoadingMXBean classes = java.lang.management.ManagementFactory.getClassLoadingMXBean();
-                final long metaspaceBefore = memory.getNonHeapMemoryUsage().getUsed();
-                final int classesBefore = classes.getLoadedClassCount();
-                final FastDispatch.Holder churnHolder = FastDispatch.holder();
-                final long t0 = System.nanoTime();
-                for (int r = 0; r < rounds; r++) {
-                    final java.util.function.Consumer<ChurnEvent> consumer = e -> sink += 1;
+            case "dispatcher-churn", "churn-native", "churn-fast" -> {
+                int cycles = args.length > 1 ? Integer.parseInt(args[1]) : 500;
+                Consumer<ChurnEvent> consumer = e -> sink++;
+                // After three invalidations the fast bus stays in loop mode.
+                time("cycle", cycles, 1, 100, () -> {
                     bus.addListener(EventPriority.NORMAL, false, ChurnEvent.class, consumer);
-                    for (int i = 0; i < 100; i++) FastDispatch.post(new ChurnEvent(), churnHolder);
+                    for (int i = 0; i < 100; i++) bus.post(new ChurnEvent());
                     bus.unregister(consumer);
-                }
-                final long t1 = System.nanoTime();
-                System.gc();
-                final long metaspaceAfter = memory.getNonHeapMemoryUsage().getUsed();
-                System.out.printf("%d registration/100-post/unregister cycles: %.2f ms total, %.3f ms each, metaspace +%.1f MB, classes +%d%n",
-                        rounds, (t1 - t0) / 1e6, (t1 - t0) / 1e6 / rounds,
-                        (metaspaceAfter - metaspaceBefore) / 1048576.0,
-                        classes.getLoadedClassCount() - classesBefore);
-                System.out.println("  retained dispatchers=" + FastDispatch.debugDispatchers());
+                });
             }
             case "unregister-n10", "unregister-n1000" -> {
                 final int count = which.endsWith("1000") ? 1_000 : 10;
-                final net.minecraftforge.eventbus.ListenerList list = new net.minecraftforge.eventbus.ListenerList();
+                final ListenerList list = new ListenerList();
                 for (int i = 0; i < count; i++) {
                     list.register(0, EventPriority.NORMAL, e -> sink += 1);
                 }
                 final IEventListener probe = e -> sink += 2;
-                time("ListenerList.unregister, " + count + " listeners", 20_000, () -> {
+                time("cycle", 20_000, 1, 0, () -> {
                     list.register(0, EventPriority.NORMAL, probe);
                     list.unregister(0, probe);
                 });
             }
             case "unregister-all", "unregister-one" -> {
                 for (int i = 0; i < 1_000; i++) {
-                    new net.minecraftforge.eventbus.ListenerList();
+                    new ListenerList();
                 }
-                final net.minecraftforge.eventbus.ListenerList list = new net.minecraftforge.eventbus.ListenerList();
+                final ListenerList list = new ListenerList();
                 final IEventListener listener = e -> sink += 0;
                 if ("unregister-all".equals(which)) {
-                    time("ListenerList.unregisterAll (scans 1000 lists)", 20_000, () -> {
+                    time("cycle", 500, 1, 0, () -> {
                         list.register(0, EventPriority.NORMAL, listener);
-                        net.minecraftforge.eventbus.ListenerList.unregisterAll(0, listener);
+                        ListenerList.unregisterAll(0, listener);
                     });
                 } else {
-                    time("ListenerList.unregister (the one list)", 20_000, () -> {
+                    time("cycle", 20_000, 1, 0, () -> {
                         list.register(0, EventPriority.NORMAL, listener);
                         list.unregister(0, listener);
                     });
@@ -311,69 +228,135 @@ public final class Bench {
             }
             default -> throw new IllegalArgumentException("unknown case " + which);
         }
-        System.out.println("  (sink=" + sink + ")");
     }
 
-    private static void time(final String name, final int iterations, final Runnable body) {
-        for (int round = 0; round < 15; round++) {
-            for (int i = 0; i < iterations / 4; i++) body.run();
+    private static void registerEight(IEventBus bus) {
+        for (int i = 0; i < 8; i++) bus.addListener(EventPriority.NORMAL, false, EightEvent.class, e -> sink++);
+    }
+
+    private static void checkDispatchers(int expected) {
+        int active = FastDispatch.debugDispatchers();
+        if (active != expected) throw new AssertionError(which + " expected " + expected + " dispatchers, got " + active);
+    }
+
+    // The controller releases both processes only after they have reached the same round.
+    private static void ready(int round) {
+        if (WINDOW == 0) return;
+        System.out.println("READY " + round);
+        try {
+            if (System.in.read() != 'g') throw new IllegalStateException("Benchmark controller disconnected");
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
-        double best = Double.MAX_VALUE;
-        for (int round = 0; round < 6; round++) {
-            final long t0 = System.nanoTime();
-            for (int i = 0; i < iterations; i++) body.run();
-            final long t1 = System.nanoTime();
-            best = Math.min(best, (t1 - t0) / (double) iterations);
+        if (round >= 0) {
+            Instant now = Instant.now();
+            startsUs[round] = now.getEpochSecond() * 1_000_000L + now.getNano() / 1000;
         }
-        final String unit = name.contains("generation") || name.contains("creation") ? "ns/each" : "ns/post";
-        System.out.printf("%-38s %7.2f %s%n", name, best, unit);
+    }
+
+    private static void generation(boolean first) {
+        long[] samples = new long[first ? 1 : ROUNDS];
+        for (int round = first ? 0 : -WARMUP; round < samples.length; round++) {
+            // Each bus owns fresh state. Re-registering on one bus would hit permanent fallback.
+            IEventBus bus = FastEventBus.build(BusBuilder.builder());
+            registerEight(bus);
+            long before = sink;
+            for (int i = 0; i < 99; i++) bus.post(new EightEvent());
+            checkDispatchers(0);
+            ready(round);
+            long start = System.nanoTime();
+            bus.post(new EightEvent());
+            long elapsed = System.nanoTime() - start;
+            checkDispatchers(1);
+            checkHits(before, 800);
+            if (round >= 0) {
+                samples[round] = elapsed;
+                operations[round] = 1;
+            }
+        }
+        report("generation", samples);
+    }
+
+    private static void posts(int perIteration, int listeners, Runnable body) {
+        time("post", POSTS / perIteration, perIteration, listeners, body);
+    }
+
+    private static void time(String unit, int iterations, int perIteration, int hits, Runnable body) {
+        long[] samples = new long[ROUNDS];
+        for (int round = -WARMUP; round < ROUNDS; round++) {
+            int batch = WINDOW == 0 ? (round < 0 ? iterations / 2 : iterations)
+                    : Math.min(8192, Math.max(1, iterations / 64));
+            long count = 0;
+            long before = sink;
+            ready(round);
+            long start = System.nanoTime();
+            long elapsed;
+            do {
+                for (int i = 0; i < batch; i++) body.run();
+                count += batch;
+                elapsed = System.nanoTime() - start;
+            } while (elapsed < WINDOW);
+            checkHits(before, count * perIteration * hits);
+            if (round >= 0) {
+                samples[round] = elapsed;
+                operations[round] = count * perIteration;
+            }
+        }
+        if (!which.endsWith("-native")) {
+            if (unit.equals("post")) {
+                int expected = which.startsWith("empty-") ? 0 : which.equals("churn-impact") ? 1 : perIteration;
+                checkDispatchers(expected);
+            } else if (unit.equals("cycle")) {
+                checkDispatchers(0);
+            }
+        }
+        report(unit, samples);
+    }
+
+    private static void checkHits(long before, long expected) {
+        if (sink - before != expected)
+            throw new AssertionError(which + " expected " + expected + " hits, got " + (sink - before));
+    }
+
+    private static void report(String unit, long[] samples) {
+        if (WINDOW != 0) {
+            int n = samples.length;
+            System.out.printf(Locale.ROOT, "PAIR {\"unit\":\"%s\",\"operations\":%s,\"elapsedNs\":%s,\"startsUs\":%s,\"java\":\"%s\"}%n",
+                    unit, Arrays.toString(Arrays.copyOf(operations, n)), Arrays.toString(samples),
+                    Arrays.toString(Arrays.copyOf(startsUs, n)), Runtime.version());
+            return;
+        }
+        System.out.printf(Locale.ROOT, "SAMPLES {\"unit\":\"%s\",\"operations\":%d,\"elapsedNs\":%s,\"java\":\"%s\"}%n",
+                unit, operations[0], Arrays.toString(samples), Runtime.version());
+        Arrays.sort(samples);
+        int mid = samples.length / 2;
+        double median = (samples[mid] + samples[(samples.length - 1) / 2]) / (2.0 * operations[0]);
+        System.out.printf(Locale.ROOT, "%-24s %.3f ns/%s (sink=%d)%n", which, median, unit, sink);
+    }
+
+    private static ListenerList listenerList() {
+        ListenerList parent = EventListenerHelper.getListenerList(Event.class);
+        return plainList ? new ListenerList(parent) : new CachedListenerList(parent);
     }
 
     public static class EmptyEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class EightEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-
-    public static class AltAEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-
-    public static class AltBEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-
-    public static class AltCEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class AsmEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
@@ -400,14 +383,13 @@ public final class Bench {
     }
 
     public static class GenericBenchEvent<T> extends GenericEvent<T> {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
         public GenericBenchEvent() { super(); }
 
         public GenericBenchEvent(final Class<T> type) { super(type); }
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
@@ -446,8 +428,8 @@ public final class Bench {
         }
     }
 
-    static final class NoCacheFactory extends net.minecraftforge.eventbus.ClassLoaderFactory {
-        static final NoCacheFactory INSTANCE = new NoCacheFactory();
+    static final class WrapperFactory extends net.minecraftforge.eventbus.ClassLoaderFactory {
+        static final WrapperFactory INSTANCE = new WrapperFactory();
 
         Class<?> wrapper(final Method method) throws Exception {
             return createWrapper(method);
@@ -459,48 +441,30 @@ public final class Bench {
     }
 
     public static class RegEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class ChurnEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class WideEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-
-    public static class UnlistenedEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-        public static int constructions;
-        public final int marker;
-
-        public UnlistenedEvent() {
-            this.marker = ++constructions;
-        }
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class Arg1Event extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
@@ -515,174 +479,130 @@ public final class Bench {
         public void h(Arg1Event e) { sink += 1; }
     }
 
-    public static class Nat1Event extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-
-    public static final class Nat1Listener {
-        public void a(Nat1Event e) { sink += 1; }
-        public void b(Nat1Event e) { sink += 1; }
-        public void c(Nat1Event e) { sink += 1; }
-        public void d(Nat1Event e) { sink += 1; }
-        public void e(Nat1Event e) { sink += 1; }
-        public void f(Nat1Event e) { sink += 1; }
-        public void g(Nat1Event e) { sink += 1; }
-        public void h(Nat1Event e) { sink += 1; }
-    }
-
     public static class MarkedEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class OneEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
-        @Override public boolean isCancelable() { return false; }
-    }
-    public static class FastEightEvent extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
-
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     // Sixteen distinct event classes, each with its own listener list.
     public static class MultiEvent0 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent1 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent2 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent3 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent4 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent5 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent6 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent7 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent8 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent9 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent10 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent11 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent12 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent13 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent14 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 
     public static class MultiEvent15 extends Event {
-        public static final net.minecraftforge.eventbus.ListenerList LL =
-                new net.minecraftforge.eventbus.ListenerList(EventListenerHelper.getListenerList(Event.class));
+        public static final ListenerList LL = listenerList();
 
-        @Override public net.minecraftforge.eventbus.ListenerList getListenerList() { return LL; }
+        @Override public ListenerList getListenerList() { return LL; }
         @Override public boolean isCancelable() { return false; }
     }
 

@@ -67,6 +67,7 @@ public final class Harness {
         check(twiceOk, "被改写两次的类应能通过校验并初始化，实际 " + twiceError);
 
         final Class<?> target = define("test.TestTarget", transformed);
+        check(!(boolean) target.getMethod("postNew").invoke(null), "first rewritten post initializes MinecraftForge");
         final Class<?> fooEvent = Class.forName("test.TestTarget$FooEvent", true, target.getClassLoader());
         final IEventBus bus = MinecraftForge.EVENT_BUS;
         check(bus instanceof io.github.nutant.fastevents.FastEventBus, "global bus replaced");

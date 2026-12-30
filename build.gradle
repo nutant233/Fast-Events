@@ -77,3 +77,14 @@ tasks.register('harness', Exec) {
     commandLine 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
             '-File', file('tools/build.ps1').absolutePath
 }
+
+tasks.register('benchmark', Exec) {
+    group = 'verification'
+    description = 'Compare Forge and Fast-Events in isolated Java 17 processes.'
+    def compiler = javaToolchains.compilerFor(java.toolchain)
+    commandLine 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', file('tools/bench.ps1').absolutePath,
+            '-JavaHome', compiler.get().metadata.installationPath.asFile.absolutePath,
+            '-Suite', providers.gradleProperty('benchSuite').getOrElse('Core'),
+            '-Forks', providers.gradleProperty('benchForks').getOrElse('3')
+}

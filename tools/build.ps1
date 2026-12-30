@@ -1,3 +1,4 @@
+param([switch]$CompileOnly, [string]$JavaHome = $env:JAVA_HOME)
 # 离线编译 + 运行 harness（不需要 Gradle、不需要 Minecraft）
 # 基线：1.20.1 最新 Forge（47.4.x → eventbus 6.2.33）；另外用 eventbus 6.0.5 再跑一遍做兼容验证
 $ErrorActionPreference = 'Stop'
@@ -5,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $root = Split-Path -Parent $PSScriptRoot
+$javac = if ($JavaHome) { Join-Path $JavaHome 'bin\javac.exe' } else { 'javac' }
+$java = if ($JavaHome) { Join-Path $JavaHome 'bin\java.exe' } else { 'java' }
 $cache = Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1'
 
 function Find-Jar([string]$group, [string]$artifact, [string]$version) {
@@ -50,49 +53,42 @@ $sources += Get-ChildItem (Join-Path $root 'src\main\java') -Recurse -Filter *.j
 $sources += Get-ChildItem (Join-Path $PSScriptRoot 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
 
 Write-Host "compiling $($sources.Count) sources (eventbus 6.2.33) ..."
-& javac --release 17 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
+& $javac --release 17 -encoding UTF-8 -proc:none -cp $cp -d $out $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+if ($CompileOnly) { return "$cp;$out" }
 
 Write-Host "running harness (eventbus 6.2.33) ..."
-& java -cp "$cp;$out" harness.Harness
+& $java -cp "$cp;$out" harness.Harness
 $rc1 = $LASTEXITCODE
 
 Write-Host ""
 Write-Host "running harness (eventbus 6.0.5, compat) ..."
-& java -cp "$cpCompat;$out" harness.Harness
+& $java -cp "$cpCompat;$out" harness.Harness
 $rc2 = $LASTEXITCODE
 
 Write-Host ""
 Write-Host "running harness (eventbus 6.2.33, -Deventbus.namelisteners=true) ..."
-& java '-Deventbus.namelisteners=true' -cp "$cp;$out" harness.Harness
+& $java '-Deventbus.namelisteners=true' -cp "$cp;$out" harness.Harness
 $rc3 = $LASTEXITCODE
 
 Write-Host ""
 Write-Host "running concurrency check (posts from several threads while registrations clear the cache) ..."
-& java -cp "$cp;$out" harness.RaceCheck
+& $java -cp "$cp;$out" harness.RaceCheck
 $rc4 = $LASTEXITCODE
 foreach ($test in @('CacheConsistencyCheck', 'WrappedDispatchCheck', 'CancelCostCheck', 'IndependentBusCheck')) {
     foreach ($libs in @($cp, $cpCompat)) {
-        & java '-Xverify:all' -cp "$libs;$out" "io.github.nutant.fastevents.$test"
+        & $java '-Xverify:all' -cp "$libs;$out" "io.github.nutant.fastevents.$test"
         $rc4 = $rc4 -bor $LASTEXITCODE
     }
 }
-if ($env:GNETUM_JAR) {
-    & java '-Xverify:all' -cp "$cp;$out" harness.GnetumCompatibilityCheck $env:GNETUM_JAR
-    $rc4 = $rc4 -bor $LASTEXITCODE
-}
 if ($env:FORGE_UNIVERSAL) {
-    & java '-Xverify:all' -cp "$cp;$out" harness.ForgeRewriteCheck $env:FORGE_UNIVERSAL
+    & $java '-Xverify:all' -cp "$cp;$out" harness.ForgeRewriteCheck $env:FORGE_UNIVERSAL
     $rc4 = $rc4 -bor $LASTEXITCODE
 }
 
 Write-Host ""
-Write-Host "bench: one case per JVM"
-$cases = @('eight-native','eight-fast','eight-markers','eight-dispatch-only','alloc','asm-native','asm-fast','arg1-native','arg1-fast','generic-native','generic-fast','alt-native','alt-shared','alt-split','alt3-native','alt3-shared','alt3-split','multi16-native','multi16-shared','multi16-split','asm-parse','asm-wrapper-gen','lambda-gen','unregister-all','unregister-one')
-if ($env:FE_SKIP_BENCH) { $cases = @() }
-foreach ($c in $cases) {
-    Write-Host ("  [" + $c + "]")
-    & java -cp "$cp;$out" harness.Bench $c | Where-Object { $_ -match 'ns/' }
+if (-not $env:FE_SKIP_BENCH) {
+    & "$PSScriptRoot\bench.ps1" -Classpath "$cp;$out" -JavaHome $JavaHome -Forks 1 -Suite All
 }
 
 Write-Host ("rc1=" + $rc1 + " rc2=" + $rc2 + " rc3=" + $rc3 + " rc4=" + $rc4)

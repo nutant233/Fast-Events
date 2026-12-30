@@ -1,5 +1,7 @@
 package io.github.nutant.fastevents;
 
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.jodah.typetools.TypeResolver;
 import net.minecraftforge.eventbus.*;
 import net.minecraftforge.eventbus.api.*;
@@ -10,6 +12,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.Consumer;
 
@@ -18,6 +21,9 @@ public final class FastEventBus extends EventBus {
     static volatile boolean shutdown;
     private final int busId;
     private final MethodHandle addToListeners;
+    private final ConcurrentHashMap<Object, List<IEventListener>> registrations;
+    // Only inherited listeners normally appear in more than one event's snapshot.
+    private final Reference2ObjectOpenHashMap<IEventListener, Object> dependents = new Reference2ObjectOpenHashMap<>();
     private final ClassValue<EventState> states = new ClassValue<>() {
         @Override
         protected EventState computeValue(Class<?> type) {
@@ -26,41 +32,23 @@ public final class FastEventBus extends EventBus {
     };
     private final IEventExceptionHandler exceptionHandler;
     private final Class<?> baseType;
-    private final boolean checkTypesOnDispatch;
-
-    /** Accessors for Gnetum's merged HUD loop. Its invoker and filtering stay in ForgeGui. */
-    public static final class GuiAccess {
-        private GuiAccess() {}
-        public static boolean isShutdown() { return shutdown; }
-        public static boolean isTrackPhases() { return !FastDispatch.BUS.phases.isEmpty(); }
-        public static boolean isCheckTypesOnDispatch() { return FastDispatch.BUS.checkTypesOnDispatch; }
-        public static Class<?> getBaseType() { return FastDispatch.BUS.baseType; }
-        public static IEventExceptionHandler getExceptionHandler() {
-            FastEventBus bus = FastDispatch.BUS;
-            return bus.exceptionHandler == null ? bus : bus.exceptionHandler;
-        }
-        public static IEventListener[] listeners(Event event) {
-            return FastDispatch.BUS.listeners(event);
-        }
-    }
-    private final EnumSet<EventPriority> phases;
     int activeDispatchers;
     long generatedDispatchers;
 
+    @SuppressWarnings("unchecked")
     private FastEventBus(BusBuilderImpl builder) {
         super(builder);
         try {
             var lookup = MethodHandles.privateLookupIn(EventBus.class, MethodHandles.lookup());
             busId = (int) lookup.findVarHandle(EventBus.class, "busID", int.class).get(this);
+            registrations = (ConcurrentHashMap<Object, List<IEventListener>>)
+                    lookup.findVarHandle(EventBus.class, "listeners", ConcurrentHashMap.class).get(this);
             addToListeners = lookup.findVirtual(EventBus.class, "addToListeners",
                     MethodType.methodType(void.class, Object.class, Class.class, IEventListener.class, EventPriority.class))
                     .bindTo(this);
             shutdown = (boolean) config(builder, "startShutdown");
             baseType = (Class<?>) config(builder, "markerType");
-            checkTypesOnDispatch = (boolean) config(builder, "checkTypesOnDispatch")
-                    || Boolean.getBoolean("eventbus.checkTypesOnDispatch");
             exceptionHandler = (IEventExceptionHandler) config(builder, "exceptionHandler");
-            phases = !(boolean) config(builder, "trackPhases") ? EnumSet.noneOf(EventPriority.class) : configuredPhases(builder);
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Cannot read Forge builder settings", error);
         }
@@ -70,15 +58,6 @@ public final class FastEventBus extends EventBus {
         var field = BusBuilderImpl.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(builder);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static EnumSet<EventPriority> configuredPhases(BusBuilderImpl builder) throws ReflectiveOperationException {
-        try {
-            return ((EnumSet<EventPriority>) config(builder, "phasesToTrack")).clone();
-        } catch (NoSuchFieldException olderForge) {
-            return EnumSet.allOf(EventPriority.class);
-        }
     }
 
     public static IEventBus build(BusBuilder builder) {
@@ -95,6 +74,37 @@ public final class FastEventBus extends EventBus {
     public void shutdown() {
         super.shutdown();
         shutdown = true;
+    }
+
+    @Override
+    public void unregister(Object target) {
+        var removed = registrations.remove(target);
+        if (removed == null) return;
+        for (var listener : removed) {
+            ListenerList.unregisterAll(busId, listener);
+            synchronized (this) {
+                var affected = dependents.remove(listener);
+                if (affected instanceof EventState single) {
+                    single.invalidate();
+                } else if (affected instanceof ReferenceOpenHashSet<?> shared) {
+                    for (var state : shared) ((EventState) state).invalidate();
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void track(IEventListener listener, EventState state) {
+        Object previous = dependents.putIfAbsent(listener, state);
+        if (previous == null || previous == state) return;
+        if (previous instanceof EventState first) {
+            var shared = new ReferenceOpenHashSet<EventState>(2);
+            shared.add(first);
+            shared.add(state);
+            dependents.put(listener, shared);
+        } else {
+            ((ReferenceOpenHashSet<EventState>) previous).add(state);
+        }
     }
 
     private void checkType(Class<?> type) {
@@ -197,22 +207,29 @@ public final class FastEventBus extends EventBus {
         return states.get(type);
     }
 
-    private IEventListener[] listeners(Event event) {
-        return event.getListenerList().getListeners(busId);
+    EventState stateFor(Class<?> type, ListenerList list) {
+        return list instanceof CachedListenerList cached ? cached.stateFor(this, type) : states.get(type);
     }
 
     @Override
     public boolean post(Event event) {
-        return !shutdown && dispatch(event, stateFor(event.getClass()));
+        if (shutdown) return false;
+        ListenerList list = event.getListenerList();
+        return dispatch(event, stateFor(event.getClass(), list), list);
     }
 
     @Override
     public boolean post(Event event, IEventBusInvokeDispatcher invoker) {
-        return !shutdown && dispatchWrapped(event, invoker, stateFor(event.getClass()));
+        if (shutdown) return false;
+        ListenerList list = event.getListenerList();
+        return dispatchWrapped(event, invoker, stateFor(event.getClass(), list), list);
     }
 
-    static boolean dispatch(Event event, EventState state) {
-        Snapshot snapshot = state.current(event);
+    static boolean dispatch(Event event, EventState state, ListenerList list) {
+        return dispatch(event, state, state.current(list));
+    }
+
+    static boolean dispatch(Event event, EventState state, Snapshot snapshot) {
         try {
             return switch (snapshot.mode) {
                 case Snapshot.EMPTY -> event.isCanceled();
@@ -225,8 +242,8 @@ public final class FastEventBus extends EventBus {
         }
     }
 
-    static boolean dispatchWrapped(Event event, IEventBusInvokeDispatcher invoker, EventState state) {
-        Snapshot snapshot = state.current(event);
+    static boolean dispatchWrapped(Event event, IEventBusInvokeDispatcher invoker, EventState state, ListenerList list) {
+        Snapshot snapshot = state.current(list);
         try {
             return snapshot.mode == Snapshot.GENERATED
                     ? snapshot.dispatcher.dispatchAndCancelled(event, invoker) : snapshot.loopWrapped(event, invoker);
@@ -275,7 +292,7 @@ public final class FastEventBus extends EventBus {
                             targets[i] = new DispatchGen.Target(listener.callback, listener.receive, listener.filter);
                         }
                     }
-                    compiled = DispatchGen.create(original, targets, state.cancellable);
+                    compiled = DispatchGen.create(original, targets, cancellable(state.type));
                 } catch (RuntimeException | LinkageError failure) {
                     LOGGER.warn("[FastEvents] Cannot generate dispatcher for {}; using listener loop", state.type, failure);
                 }
@@ -348,37 +365,63 @@ public final class FastEventBus extends EventBus {
         private static final long WINDOW = 60_000_000_000L;
         final FastEventBus owner;
         final Class<?> type;
-        final boolean cancellable;
+        final int busId;
         volatile Snapshot snapshot;
         int generationCount, invalidationCount;
         long older, previous;
         boolean permanentFallback;
 
         EventState(FastEventBus owner, Class<?> type) {
-            this.cancellable = cancellable(type);
+            this.busId = owner.busId;
             this.owner = owner;
             this.type = type;
         }
 
-        Snapshot current(Event event) {
+        Snapshot current(ListenerList list) {
             Snapshot cached = snapshot;
-            IEventListener[] original = owner.listeners(event);
-            if (cached != null && cached.original == original) return cached;
+            // Forge replaces the listener array on changes, including inherited registrations.
+            if (cached != null && cached.original == list.getListeners(busId)) return cached;
+            return refresh(list);
+        }
+
+        Snapshot refresh(ListenerList list) {
             synchronized (owner) {
-                if (snapshot != cached) {
-                    original = owner.listeners(event);
-                    if (snapshot.original == original) return snapshot;
+                // An unregister may have cleared the snapshot while this post waited.
+                IEventListener[] original = list.getListeners(busId);
+                Snapshot current = snapshot;
+                if (current != null) {
+                    if (current.original == original) return current;
+                    release(current);
                 }
-                if (snapshot != null && snapshot.mode == Snapshot.GENERATED) {
-                    owner.activeDispatchers--;
-                    long now = System.nanoTime();
-                    if (invalidationCount >= 2 && now - older <= WINDOW) permanentFallback = true;
-                    older = previous;
-                    previous = now;
-                    invalidationCount++;
+                for (var listener : original) {
+                    if (listener instanceof EventPriority) continue;
+                    owner.track(listener, this);
                 }
                 return snapshot = new Snapshot(this, original);
             }
+        }
+
+        private void invalidate() {
+            var current = snapshot;
+            snapshot = null;
+            release(current);
+        }
+
+        private void release(Snapshot current) {
+            for (var listener : current.original) {
+                if (listener instanceof EventPriority) continue;
+                var states = owner.dependents.get(listener);
+                if (states == this) owner.dependents.remove(listener);
+                else if (states instanceof ReferenceOpenHashSet<?> shared && shared.remove(this) && shared.isEmpty())
+                    owner.dependents.remove(listener);
+            }
+            if (current.mode != Snapshot.GENERATED) return;
+            owner.activeDispatchers--;
+            long now = System.nanoTime();
+            if (invalidationCount >= 2 && now - older <= WINDOW) permanentFallback = true;
+            older = previous;
+            previous = now;
+            invalidationCount++;
         }
     }
 }
