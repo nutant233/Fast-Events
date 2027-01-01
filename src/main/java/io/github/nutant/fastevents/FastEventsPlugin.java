@@ -67,7 +67,7 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         final PostCallRewriter rewriter = new PostCallRewriter();
         final int changed = rewriter.rewrite(classNode);
         if (changed <= 0) return ComputeFlags.NO_REWRITE;
-        // Removing the bus receiver also changes frames inside branching event arguments.
-        return ComputeFlags.COMPUTE_FRAMES;
+        // Preserve frames: hierarchy lookups may load client-only classes on servers (#7).
+        return ComputeFlags.COMPUTE_MAXS;
     }
 }

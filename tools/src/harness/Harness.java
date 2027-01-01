@@ -45,10 +45,10 @@ public final class Harness {
         int[] hits = {0};
         bus.addListener(EventPriority.NORMAL, false, EmptyEvent.class, e -> hits[0]++);
         FastDispatch.Holder holder = FastDispatch.holder();
-        FastDispatch.postFixed(new EmptyEvent(), holder);
+        FastDispatch.postFixed(bus, new EmptyEvent(), holder);
         check(hits[0] == 0, "startShutdown preserved");
         bus.start();
-        FastDispatch.postFixed(new EmptyEvent(), holder);
+        FastDispatch.postFixed(bus, new EmptyEvent(), holder);
         check(hits[0] == 1, "rewritten post sees same global bus after start");
         return bus;
     }
@@ -81,11 +81,11 @@ public final class Harness {
         for (final AbstractInsnNode insn : method.instructions.toArray()) {
             if (insn instanceof FieldInsnNode && PostCallRewriter.BUS_FIELD.equals(((FieldInsnNode) insn).name)) reads++;
         }
-        check(reads == 1, "argument GETSTATIC must survive receiver removal");
+        check(reads == 2, "keep both receiver and argument GETSTATIC");
         new org.objectweb.asm.tree.analysis.Analyzer<org.objectweb.asm.tree.analysis.BasicValue>(
                 new org.objectweb.asm.tree.analysis.BasicVerifier()).analyze(node.name, method);
         define("test.NestedReceiver", write(node));
-        check(true, "receiver removal must leave a verifier-valid stack");
+        check(true, "receiver preservation must leave a verifier-valid stack");
     }
 
     private static void verifyPostDescriptors(final ClassNode node) {
@@ -94,7 +94,7 @@ public final class Harness {
                 if (!(insn instanceof MethodInsnNode)) continue;
                 final MethodInsnNode call = (MethodInsnNode) insn;
                 if (PostCallRewriter.HELPER.equals(call.owner) && call.name.startsWith("post")) {
-                    check(!call.desc.contains(PostCallRewriter.BUS_DESC), "post descriptor must omit bus: " + call.desc);
+                    check(call.desc.startsWith("(" + PostCallRewriter.BUS_DESC), "post descriptor must retain bus: " + call.desc);
                 }
 
             }
@@ -123,8 +123,8 @@ public final class Harness {
         System.out.println("=== 改写前: test.TestTarget#postNew ===");
         dump(before, "postNew");
 
-        check(transform(before) == ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES,
-                "removing GETSTATIC in branching event arguments requires COMPUTE_FRAMES");
+        check(transform(before) == ILaunchPluginService.ComputeFlags.COMPUTE_MAXS,
+                "preserve branch frames without resolving client types (#7)");
         final byte[] transformed = write(before);
         final ClassNode after = parse(transformed);
 
@@ -224,19 +224,19 @@ public final class Harness {
         register(bus, WrapEvent.class, hops(dynHits));
         register(bus, BarEvent2.class, hops(dynHits));
         final FastDispatch.Holder dynHolder = FastDispatch.holder();
-        FastDispatch.post(new WrapEvent(), dynHolder);
-        FastDispatch.post(new BarEvent2(), dynHolder);
+        FastDispatch.post(bus, new WrapEvent(), dynHolder);
+        FastDispatch.post(bus, new BarEvent2(), dynHolder);
         check(dynHits[0] == 2, "同一个 Holder 上先后分发两个事件类都应各命中一次，实际 " + dynHits[0]);
 
         final ScreenTickSubscriber screenTick = new ScreenTickSubscriber();
         bus.register(screenTick);
         final FastDispatch.Holder sharedHolder = FastDispatch.holder();
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
         screenTick.hits = 0;
         boolean crossTyped = true;
         String crossError = "";
         try {
-            FastDispatch.post(new EngineUpdateEvent(), sharedHolder);
+            FastDispatch.post(bus, new EngineUpdateEvent(), sharedHolder);
         } catch (final Throwable throwable) {
             crossTyped = false;
             final Throwable cause = throwable.getCause() == null ? throwable : throwable.getCause();
@@ -245,12 +245,12 @@ public final class Harness {
         check(crossTyped, "Holder 绑定的是另一个事件类时不应抛错，实际 " + crossError);
         check(screenTick.hits == 0,
                 "Holder 绑定的是另一个事件类时不应调用原监听器，实际 " + screenTick.hits);
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
         check(screenTick.hits == 1, "同一个 Holder 重新绑回原事件类后应正常分发，实际 " + screenTick.hits);
         boolean nullSafe = true;
         String nullError = "";
         try {
-            FastDispatch.post(new WrapEvent(), null);
+            FastDispatch.post(bus, new WrapEvent(), null);
         } catch (final Throwable throwable) {
             nullSafe = false;
             nullError = throwable.toString();
@@ -474,21 +474,10 @@ public final class Harness {
     }
 
     private static byte[] write(final ClassNode node) {
-        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS) {
             @Override
             protected String getCommonSuperClass(final String type1, final String type2) {
-                try {
-                    final ClassLoader loader = Harness.class.getClassLoader();
-                    Class<?> c1 = Class.forName(type1.replace('/', '.'), false, loader);
-                    final Class<?> c2 = Class.forName(type2.replace('/', '.'), false, loader);
-                    if (c1.isAssignableFrom(c2)) return type1;
-                    if (c2.isAssignableFrom(c1)) return type2;
-                    if (c1.isInterface() || c2.isInterface()) return "java/lang/Object";
-                    do { c1 = c1.getSuperclass(); } while (!c1.isAssignableFrom(c2));
-                    return c1.getName().replace('.', '/');
-                } catch (final Throwable t) {
-                    return "java/lang/Object";
-                }
+                throw new AssertionError("Unexpected hierarchy lookup: " + type1 + " / " + type2);
             }
         };
         node.accept(writer);

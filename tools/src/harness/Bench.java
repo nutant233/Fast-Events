@@ -78,14 +78,14 @@ public final class Bench {
                 if (bus.post(new EightEvent())) sink += 1;
             });
             case "eight-fast" -> time("FastDispatch.post, 8 fast listeners", n, () -> {
-                if (FastDispatch.postFixed(new FastEightEvent(), fastEightHolder)) sink += 1;
+                if (FastDispatch.postFixed(bus, new FastEightEvent(), fastEightHolder)) sink += 1;
             });
             case "eight-dispatch-only" -> time("FastDispatch.post, 8 EventBus listeners", n, () -> {
-                if (FastDispatch.post(new EightEvent(), eightHolder)) sink += 1;
+                if (FastDispatch.post(bus, new EightEvent(), eightHolder)) sink += 1;
             });
 
             case "eight-markers" -> time("FastDispatch.post, 8 listeners/5 priorities", n, () -> {
-                if (FastDispatch.post(new MarkedEvent(), markedHolder)) sink += 1;
+                if (FastDispatch.post(bus, new MarkedEvent(), markedHolder)) sink += 1;
             });
 
             case "alloc" -> time("new FastEightEvent() (escaped)", n, () -> {
@@ -96,19 +96,19 @@ public final class Bench {
                 if (bus.post(new AsmEvent())) sink += 1;
             });
             case "asm-fast" -> time("FastDispatch.post, 8 @SubscribeEvent listeners", n, () -> {
-                if (FastDispatch.post(new AsmEvent(), asmHolder)) sink += 1;
+                if (FastDispatch.post(bus, new AsmEvent(), asmHolder)) sink += 1;
             });
             case "arg1-native" -> time("EventBus.addListener(1-arg), 8 listeners", n, () -> {
                 if (bus.post(new Nat1Event())) sink += 1;
             });
             case "arg1-fast" -> time("FastEventBus.addListener(1-arg), 8 listeners", n, () -> {
-                if (FastDispatch.post(new Arg1Event(), arg1Holder)) sink += 1;
+                if (FastDispatch.post(bus, new Arg1Event(), arg1Holder)) sink += 1;
             });
             case "generic-native" -> time("EventBus.post, 8 filtered (generic) listeners", n, () -> {
                 if (bus.post(new GenericBenchEvent<>(String.class))) sink += 1;
             });
             case "generic-fast" -> time("FastDispatch.post, 8 filtered (generic) listeners", n, () -> {
-                if (FastDispatch.post(new GenericBenchEvent<>(String.class), genericHolder)) sink += 1;
+                if (FastDispatch.post(bus, new GenericBenchEvent<>(String.class), genericHolder)) sink += 1;
             });
             case "asm-wrapper-gen" -> time("ASM listener class generation", 2_000, () -> {
                 try {
@@ -149,7 +149,7 @@ public final class Bench {
                 final int iterations = 200_000;
                 if (fast) {
                     time("FastDispatch.post, " + count + " listeners", iterations, () -> {
-                        if (FastDispatch.post(new WideEvent(), wideHolder)) sink += 1;
+                        if (FastDispatch.post(bus, new WideEvent(), wideHolder)) sink += 1;
                     });
                 } else {
                     time("EventBus.post, " + count + " listeners", iterations, () -> {
@@ -170,11 +170,11 @@ public final class Bench {
                         if (bus.post(new AltAEvent())) sink += 1;
                         if (bus.post(new AltBEvent())) sink += 1;
                     } else if ("alt-shared".equals(which)) {
-                        if (FastDispatch.post(new AltAEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), shared)) sink += 1;
+                        if (FastDispatch.post(bus, new AltAEvent(), shared)) sink += 1;
+                        if (FastDispatch.post(bus, new AltBEvent(), shared)) sink += 1;
                     } else {
-                        if (FastDispatch.post(new AltAEvent(), holderA)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), holderB)) sink += 1;
+                        if (FastDispatch.post(bus, new AltAEvent(), holderA)) sink += 1;
+                        if (FastDispatch.post(bus, new AltBEvent(), holderB)) sink += 1;
                     }
                 });
             }
@@ -194,13 +194,13 @@ public final class Bench {
                         if (bus.post(new AltBEvent())) sink += 1;
                         if (bus.post(new AltCEvent())) sink += 1;
                     } else if ("alt3-shared".equals(which)) {
-                        if (FastDispatch.post(new AltAEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), shared)) sink += 1;
-                        if (FastDispatch.post(new AltCEvent(), shared)) sink += 1;
+                        if (FastDispatch.post(bus, new AltAEvent(), shared)) sink += 1;
+                        if (FastDispatch.post(bus, new AltBEvent(), shared)) sink += 1;
+                        if (FastDispatch.post(bus, new AltCEvent(), shared)) sink += 1;
                     } else {
-                        if (FastDispatch.post(new AltAEvent(), holderA)) sink += 1;
-                        if (FastDispatch.post(new AltBEvent(), holderB)) sink += 1;
-                        if (FastDispatch.post(new AltCEvent(), holderC)) sink += 1;
+                        if (FastDispatch.post(bus, new AltAEvent(), holderA)) sink += 1;
+                        if (FastDispatch.post(bus, new AltBEvent(), holderB)) sink += 1;
+                        if (FastDispatch.post(bus, new AltCEvent(), holderC)) sink += 1;
                     }
                 });
             }
@@ -210,7 +210,7 @@ public final class Bench {
                 time("one listener: " + which, n, () -> {
                     if ("one-native".equals(which)) {
                         if (bus.post(new OneEvent())) sink += 1;
-                    } else if (FastDispatch.post(new OneEvent(), holder)) sink += 1;
+                    } else if (FastDispatch.post(bus, new OneEvent(), holder)) sink += 1;
                 });
             }            case "multi16-native", "multi16-shared", "multi16-split" -> {
                 for (final Class<? extends Event> type : MULTI_TYPES) {
@@ -229,9 +229,9 @@ public final class Bench {
                         if ("multi16-native".equals(which)) {
                             bus.post(event);
                         } else if ("multi16-shared".equals(which)) {
-                            FastDispatch.post(event, shared);
+                            FastDispatch.post(bus, event, shared);
                         } else {
-                            FastDispatch.post(event, holders[i]);
+                            FastDispatch.post(bus, event, holders[i]);
                         }
                     }
                 });
@@ -246,7 +246,7 @@ public final class Bench {
                 final java.util.function.Consumer<EightEvent> warm = e -> sink += 1;
                 bus.addListener(EventPriority.NORMAL, false, EightEvent.class, warm);
                 for (final FastDispatch.Holder holder : holders) {
-                    FastDispatch.post(new EightEvent(), holder);
+                    FastDispatch.post(bus, new EightEvent(), holder);
                 }
                 for (int i = 0; i < 100; i++) bus.post(new EightEvent());
                 final int built = ((FastEventBus) bus).activeDispatchers();
@@ -258,7 +258,7 @@ public final class Bench {
                 final int after = ((FastEventBus) bus).activeDispatchers();
                 time("re-post 8 cached call sites after 200 registrations", n, () -> {
                     for (final FastDispatch.Holder holder : holders) {
-                        FastDispatch.post(new EightEvent(), holder);
+                        FastDispatch.post(bus, new EightEvent(), holder);
                     }
                 });
                 System.out.println("  dispatchers before=" + built + " after=" + after);
@@ -273,7 +273,7 @@ public final class Bench {
                 for (int r = 0; r < rounds; r++) {
                     final java.util.function.Consumer<ChurnEvent> consumer = e -> sink += 1;
                     bus.addListener(EventPriority.NORMAL, false, ChurnEvent.class, consumer);
-                    for (int i = 0; i < 100; i++) FastDispatch.post(new ChurnEvent(), churnHolder);
+                    for (int i = 0; i < 100; i++) FastDispatch.post(bus, new ChurnEvent(), churnHolder);
                     bus.unregister(consumer);
                 }
                 final long t1 = System.nanoTime();

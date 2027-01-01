@@ -81,7 +81,7 @@ public final class PostCallRewriter {
 
             SourceValue busSource = receiver(frame, call.desc);
             if (!isForgeBus(busSource)) continue;
-            method.instructions.remove(busSource.insns.iterator().next());
+            // Keep the bus on the stack through argument evaluation to preserve branch frames.
 
             final String fieldName = holderName(method, this.holders++);
             addHolderField(classNode, fieldName);
@@ -95,7 +95,7 @@ public final class PostCallRewriter {
             String helper = wrapped ? "postWrapped" : "post";
             final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER,
                     fixed ? helper + "Fixed" : helper,
-                    "(" + EVENT_DESC + (wrapped ? INVOKER_DESC : "") + HOLDER_DESC + ")Z", false);
+                    "(" + BUS_DESC + EVENT_DESC + (wrapped ? INVOKER_DESC : "") + HOLDER_DESC + ")Z", false);
             method.instructions.set(call, replacement);
             this.postSites++;
             addedHolder = true;

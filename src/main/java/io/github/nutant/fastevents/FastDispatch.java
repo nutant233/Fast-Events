@@ -1,6 +1,7 @@
 package io.github.nutant.fastevents;
 
 import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.IEventBusInvokeDispatcher;
 
 /** Call-site caches for the single MinecraftForge.EVENT_BUS instance. */
@@ -14,28 +15,28 @@ public final class FastDispatch {
         return new Holder();
     }
 
-    public static boolean post(Event event, Holder holder) {
+    public static boolean post(IEventBus ignoredBus, Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
         if (FastEventBus.CHECK_TYPES) BUS.checkType(event);
         FastEventBus.EventState state = holder == null ? BUS.state(event.getClass()) : holder.state(BUS, event.getClass());
         return FastEventBus.dispatch(event, state);
     }
 
-    public static boolean postFixed(Event event, Holder holder) {
+    public static boolean postFixed(IEventBus ignoredBus, Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
         if (FastEventBus.CHECK_TYPES) BUS.checkType(event);
         FastEventBus.EventState state = holder == null ? BUS.state(event.getClass()) : holder.fixed(event);
         return FastEventBus.dispatch(event, state);
     }
 
-    public static boolean postWrapped(Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
+    public static boolean postWrapped(IEventBus ignoredBus, Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
         if (FastEventBus.shutdown) return false;
         if (FastEventBus.CHECK_TYPES) BUS.checkType(event);
         FastEventBus.EventState state = holder == null ? BUS.state(event.getClass()) : holder.state(BUS, event.getClass());
         return FastEventBus.dispatchWrapped(event, state, invoker);
     }
 
-    public static boolean postWrappedFixed(Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
+    public static boolean postWrappedFixed(IEventBus ignoredBus, Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
         if (FastEventBus.shutdown) return false;
         if (FastEventBus.CHECK_TYPES) BUS.checkType(event);
         FastEventBus.EventState state = holder == null ? BUS.state(event.getClass()) : holder.fixed(event);
