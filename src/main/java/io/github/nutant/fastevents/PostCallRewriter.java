@@ -76,8 +76,7 @@ public final class PostCallRewriter {
 
             SourceValue busSource = receiver(frame, call.desc);
             if (!isForgeBus(busSource)) continue;
-            // Preserve NeoForge initialization before evaluating the event arguments.
-            method.instructions.insert(busSource.insns.iterator().next(), new InsnNode(Opcodes.POP));
+            // Keep the bus on the stack through argument evaluation to preserve branch frames.
 
             final String fieldName = holderName(method, this.holders++);
             addHolderField(classNode, fieldName);
@@ -88,7 +87,7 @@ public final class PostCallRewriter {
             if (source != null && source.getOpcode() == Opcodes.DUP) source = source.getPrevious();
             boolean fixed = source != null && source.getOpcode() == Opcodes.NEW;
             final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, fixed ? "postFixed" : "post",
-                    "(" + EVENT_DESC + HOLDER_DESC + ")" + EVENT_DESC, false);
+                    "(" + BUS_DESC + EVENT_DESC + HOLDER_DESC + ")" + EVENT_DESC, false);
             method.instructions.set(call, replacement);
             this.postSites++;
             addedHolder = true;

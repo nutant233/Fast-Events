@@ -22,8 +22,8 @@ public final class LookupBench {
         final Runnable action = switch (mode) {
             case "native", "bus" -> () -> bus.post(event);
             case "state" -> () -> fast.state(E.class);
-            case "fixed" -> () -> FastDispatch.postFixed(event, holder);
-            case "holder" -> () -> FastDispatch.post(event, holder);
+            case "fixed" -> () -> FastDispatch.postFixed(bus, event, holder);
+            case "holder" -> () -> FastDispatch.post(bus, event, holder);
             case "direct-dispatch" -> () -> FastEventBus.dispatch(event, state);
             default -> throw new IllegalArgumentException(mode);
         };

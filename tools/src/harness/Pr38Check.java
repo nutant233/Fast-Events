@@ -54,7 +54,7 @@ public final class Pr38Check {
             });
             Future<?> normal=pool.submit(()->{
                 for(int i=0;i<count;i++) {
-                    require(FastDispatch.post(new Child(),holder)!=null,"normal post cannot return null");
+                    require(FastDispatch.post(bus, new Child(),holder)!=null,"normal post cannot return null");
                     FastEventBus.Snapshot snapshot=bus.state(Child.class).resolve();
                     require(snapshot!=null&&snapshot.original!=null&&snapshot.phases!=null&&(snapshot.mode!=FastEventBus.Snapshot.GENERATED||snapshot.dispatcher!=null),"atomic complete snapshot");
                     int total=0; for(EventListener[] phase:snapshot.phases)total+=phase.length;

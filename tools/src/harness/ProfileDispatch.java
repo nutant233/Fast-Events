@@ -11,7 +11,7 @@ public final class ProfileDispatch {
         String mode=args[0]; IEventBus bus=mode.equals("native")?BusBuilder.builder().build():FastEventBusFactory.create();
         for(int i=0;i<8;i++) bus.addListener(Event.class,e->((Event)e).hit++);
         var holder=FastDispatch.holder(); var event=new Event();
-        Runnable work=mode.equals("holder")?()->FastDispatch.post(event,holder):()->bus.post(event);
+        Runnable work=mode.equals("holder")?()->FastDispatch.post(bus, event,holder):()->bus.post(event);
         long until=System.nanoTime()+30_000_000_000L;
         while(System.nanoTime()<until) work.run();
         sink=event.hit;

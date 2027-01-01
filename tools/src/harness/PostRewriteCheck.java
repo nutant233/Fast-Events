@@ -55,8 +55,8 @@ public final class PostRewriteCheck {
                 .filter(i -> i instanceof org.objectweb.asm.tree.MethodInsnNode call && PostCallRewriter.HELPER.equals(call.owner)
                         && call.name.startsWith("post")).count();
         require(posts == 6, "all six posts rewritten");
-        ClassWriter writer = new ClassWriter(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES
-                ? ClassWriter.COMPUTE_FRAMES : ClassWriter.COMPUTE_MAXS);
+        require(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_MAXS, "preserve branch frames (#7)");
+        ClassWriter writer = new ClassWriter(flags);
         node.accept(writer);
         Class<?> target = new Loader().define(writer.toByteArray());
         target.getMethod("effects").invoke(null);

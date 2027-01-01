@@ -1,9 +1,11 @@
 package io.github.nutant.fastevents;
 
 import net.neoforged.bus.api.Event;
+import net.neoforged.bus.api.IEventBus;
 
 /**
- * Call-site caches for the single NeoForge.EVENT_BUS instance.
+ * Call-site caches for the single NeoForge.EVENT_BUS instance. Both entry points
+ * consume the original receiver to preserve stack map frames during argument evaluation.
  */
 public final class FastDispatch {
 
@@ -16,12 +18,12 @@ public final class FastDispatch {
         return new Holder();
     }
 
-    public static <T extends Event> T post(T event, Holder holder) {
+    public static <T extends Event> T post(IEventBus ignoredBus, T event, Holder holder) {
         if (FastEventBus.shutdown) return event;
         return FastEventBus.dispatch(event, holder.state(BUS, event.getClass()));
     }
 
-    public static <T extends Event> T postFixed(T event, Holder holder) {
+    public static <T extends Event> T postFixed(IEventBus ignoredBus, T event, Holder holder) {
         if (FastEventBus.shutdown) return event;
         FastEventBus.EventState state = (FastEventBus.EventState) holder.cache;
         if (state == null) holder.cache = state = BUS.state(event.getClass());

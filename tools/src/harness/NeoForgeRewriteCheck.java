@@ -49,39 +49,43 @@ public final class NeoForgeRewriteCheck {
             if (insn instanceof FieldInsnNode field && PostCallRewriter.BUS_FIELD.equals(field.name)) field.name = "OTHER_BUS";
         require(!NeoForgeBusRewriter.rewrite(invalid), "unexpected assignment must fail closed");
         require(count(invalid, "net/neoforged/bus/api/BusBuilder", "build") == 1, "fallback keeps native construction");
-        // The production plugin must recompute frames for ordinary post rewrites.
+        // The production plugin must preserve frames for ordinary post rewrites.
         ClassNode posts;
         try (InputStream in = NeoForgeRewriteCheck.class.getResourceAsStream("PostRewriteCheck$Target.class")) {
             posts = read(in.readAllBytes());
         }
         int postFlags = new FastEventsPlugin().processClassWithFlags(ILaunchPluginService.Phase.AFTER,
                 posts, Type.getObjectType(posts.name), "offline");
-        require(postFlags == ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES, "post rewrite needs new frames");
+        require(postFlags == ILaunchPluginService.ComputeFlags.COMPUTE_MAXS, "post rewrite must preserve frames");
         require(count(posts, PostCallRewriter.HELPER, "postFixed") == 6, "plugin rewrites every recognized post");
         require(count(posts, PostCallRewriter.EVENTBUS, "post") == 0, "no recognized native posts remain");
-        ClassWriter postWriter = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        ClassWriter postWriter = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         posts.accept(new CheckClassAdapter(postWriter));
         require(count(read(postWriter.toByteArray()), PostCallRewriter.HELPER, "postFixed") == 6, "post bytecode roundtrip");
         try (JarFile jar = new JarFile(args[0]); InputStream in = jar.getInputStream(jar.getJarEntry("net/neoforged/neoforge/client/ClientHooks.class"))) {
             ClassNode hooks = read(in.readAllBytes());
-            hooks.methods.removeIf(m -> !m.name.equals("firePlayerLogout"));
-            require(hooks.methods.size() == 1, "real ClientHooks.firePlayerLogout");
-            hooks.fields.clear();
+            // Keep the entire class: frame recomputation can resolve types in unrelated methods.
             int flagsForHooks = new FastEventsPlugin().processClassWithFlags(ILaunchPluginService.Phase.AFTER,
                     hooks, Type.getObjectType(hooks.name), "offline");
-            require(flagsForHooks == ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES, "logout requires frames");
-            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+            require(flagsForHooks == ILaunchPluginService.ComputeFlags.COMPUTE_MAXS, "preserve logout frames");
+            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS) {
+                @Override
+                protected String getCommonSuperClass(String first, String second) {
+                    throw new AssertionError("Unexpected hierarchy lookup: " + first + " / " + second);
+                }
+            };
             hooks.accept(cw);
             ClassNode result = read(cw.toByteArray());
+            result.methods.removeIf(m -> !m.name.equals("firePlayerLogout"));
+            require(result.methods.size() == 1, "real ClientHooks.firePlayerLogout");
             require(count(result, PostCallRewriter.HELPER, "postFixed") == 1, "logout transformed");
             int frames = 0;
             for (MethodNode method : result.methods) for (AbstractInsnNode insn : method.instructions) {
                 if (insn instanceof FrameNode frame && frame.stack != null) {
-                    require(!frame.stack.contains(PostCallRewriter.EVENTBUS), "stale receiver in logout frame");
-                    frames++;
+                    if (frame.stack.contains(PostCallRewriter.EVENTBUS)) frames++;
                 }
             }
-            require(frames > 0, "logout branch frames present");
+            require(frames > 0, "logout frames preserve the bus receiver");
             System.out.println("ClientHooks.firePlayerLogout frames checked: " + frames);
         }
         ClassNode overloaded = new ClassNode();

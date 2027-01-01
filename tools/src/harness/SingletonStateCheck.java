@@ -19,14 +19,14 @@ public final class SingletonStateCheck {
                 .setExceptionHandler((b,e,list,index,error) -> errorIndex[0] = index));
         E event = new E();
         FastDispatch.Holder holder = FastDispatch.holder();
-        FastDispatch.postFixed(event,holder);
+        FastDispatch.postFixed(bus, event,holder);
         require(bus.state(E.class).snapshot.mode == 0,"empty state");
         AtomicInteger hits = new AtomicInteger();
         Consumer<E> listener=e->hits.incrementAndGet();
         bus.addListener(E.class,listener);
-        for(int i=0;i<99;i++) FastDispatch.postFixed(event,holder);
+        for(int i=0;i<99;i++) FastDispatch.postFixed(bus, event,holder);
         require(bus.state(E.class).snapshot.mode == 2,"first 99 use warmup");
-        FastDispatch.postFixed(event,holder);
+        FastDispatch.postFixed(bus, event,holder);
         require(bus.state(E.class).snapshot.mode == 1,"100th generates");
         require(hits.get()==100,"exact delivery across threshold");
         for(int cycle=0;cycle<3;cycle++) {
