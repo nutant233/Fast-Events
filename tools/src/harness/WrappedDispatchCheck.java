@@ -40,21 +40,21 @@ public final class WrappedDispatchCheck {
             actual.invoke(event);
         };
         for (int i = 0; i < 40; i++) {
-            FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+            FastDispatch.postWrapped(bus, new GenericProbe<>(Integer.class), invoker, holder);
             GenericProbe<String> event = new GenericProbe<>(String.class);
             event.setCanceled(true);
-            require(FastDispatch.postWrapped(event, invoker, holder), "wrapped cancellation return");
-            FastDispatch.postWrapped(new GenericProbe<>(String.class), invoker, holder);
+            require(FastDispatch.postWrapped(bus, event, invoker, holder), "wrapped cancellation return");
+            FastDispatch.postWrapped(bus, new GenericProbe<>(String.class), invoker, holder);
         }
         require(calls.get() == 720 && subscriber.hits == 40 && consumers.get() == 40 && canceled.get() == 80,
                 "generic filtering, cancellation and receiveCanceled");
         require(bus.activeDispatchers == 0, "wrapped posts must not count toward ordinary warmup");
         for (int i = 0; i < 99; i++) bus.post(new GenericProbe<>(Integer.class));
-        FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+        FastDispatch.postWrapped(bus, new GenericProbe<>(Integer.class), invoker, holder);
         require(bus.activeDispatchers == 0, "wrapped post after 99 ordinary posts");
         bus.post(new GenericProbe<>(Integer.class));
         require(bus.activeDispatchers == 1, "100th ordinary post generates dispatcher");
-        FastDispatch.postWrapped(new GenericProbe<>(Integer.class), invoker, holder);
+        FastDispatch.postWrapped(bus, new GenericProbe<>(Integer.class), invoker, holder);
         require(calls.get() == 732, "wrapped delivery before and after generation");
         bus.post(new GenericProbe<>(Integer.class));
         bus.post(new GenericProbe<>(String.class));

@@ -64,18 +64,18 @@ public final class CacheConsistencyCheck {
         bus.register(Subscribers.class);
         bus.addListener(EventPriority.NORMAL, false, Derived.class, e -> e.trace.append('C'));
         Derived event = new Derived();
-        FastDispatch.postFixed(event, holder);
+        FastDispatch.postFixed(bus, event, holder);
         check(event.trace.length() == 0 && FastEventBus.shutdown, "initial shutdown");
         bus.start();
         if (FastEventBus.CHECK_TYPES) {
             try {
-                FastDispatch.post(new Other(), FastDispatch.holder());
+                FastDispatch.post(bus, new Other(), FastDispatch.holder());
                 throw new AssertionError("expected marker check on rewritten site");
             } catch (IllegalArgumentException expected) { }
         }
         for (int n = 0; n < 101; n++) {
             event = new Derived();
-            FastDispatch.postFixed(event, holder);
+            FastDispatch.postFixed(bus, event, holder);
             check(event.trace.toString().equals("DCB"), "child first, registration order and duplicate suppression");
             check(event.reads == 1, "known noncancelable event needs only the return read");
         }
@@ -83,10 +83,10 @@ public final class CacheConsistencyCheck {
         bus.unregister(Subscribers.class);
         check(bus.activeDispatchers() == 0, "overlapping parent/child records invalidate once");
         event = new Derived();
-        FastDispatch.postWrappedFixed(event, IEventListener::invoke, holder);
+        FastDispatch.postWrappedFixed(bus, event, IEventListener::invoke, holder);
         check(event.trace.toString().equals("C"), "all subscriber entries removed");
         bus.shutdown();
-        FastDispatch.postWrappedFixed(event, IEventListener::invoke, holder);
+        FastDispatch.postWrappedFixed(bus, event, IEventListener::invoke, holder);
         check(event.trace.toString().equals("C") && FastEventBus.shutdown, "wrapped shutdown");
     }
 
@@ -94,7 +94,7 @@ public final class CacheConsistencyCheck {
         checkIndependentBus();
         FastEventBus raceBus = (FastEventBus) FastEventBus.build(BusBuilder.builder());
         FastDispatch.Holder dynamic = FastDispatch.holder(), fixed = FastDispatch.holder();
-        FastDispatch.postFixed(new Child(), fixed);
+        FastDispatch.postFixed(raceBus, new Child(), fixed);
         FastEventBus.EventState child = raceBus.state(Child.class);
         check(child.snapshot.mode == FastEventBus.Snapshot.EMPTY, "empty initial state");
         AtomicInteger hits = new AtomicInteger();
@@ -102,7 +102,7 @@ public final class CacheConsistencyCheck {
         FastEventBus.Snapshot empty = child.snapshot;
         raceBus.addListener(EventPriority.NORMAL, false, TestEvent.class, parent);
         check(child.snapshot == empty && fixed.fixed(new Child()) == child, "registration preserves the cached snapshot");
-        for (int i = 0; i < 99; i++) FastDispatch.post(new Child(), dynamic);
+        for (int i = 0; i < 99; i++) FastDispatch.post(raceBus, new Child(), dynamic);
         check(hits.get() == 99 && child.snapshot.mode == FastEventBus.Snapshot.WARMUP, "99 posts warm up");
         raceBus.post(new Child());
         check(hits.get() == 100 && child.snapshot.mode == FastEventBus.Snapshot.GENERATED, "100th post generates");
@@ -115,9 +115,9 @@ public final class CacheConsistencyCheck {
         for (int i = 0; i < 3; i++) {
             raceBus.unregister(parent);
             check(child.snapshot == null && raceBus.activeDispatchers == 0, "generated child invalidated");
-            FastDispatch.postFixed(new Child(), fixed);
+            FastDispatch.postFixed(raceBus, new Child(), fixed);
             raceBus.addListener(EventPriority.NORMAL, false, TestEvent.class, parent);
-            for (int n = 0; n < 101; n++) FastDispatch.postFixed(new Child(), fixed);
+            for (int n = 0; n < 101; n++) FastDispatch.postFixed(raceBus, new Child(), fixed);
             check(child.snapshot.mode == (i == 2 ? FastEventBus.Snapshot.LOOP : FastEventBus.Snapshot.GENERATED),
                     "only generated invalidations count toward the 60s limit");
         }
@@ -132,7 +132,7 @@ public final class CacheConsistencyCheck {
         java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
         Thread poster = new Thread(() -> {
             try {
-                while (running.get()) FastDispatch.post(new TestEvent(), raceHolder);
+                while (running.get()) FastDispatch.post(raceBus, new TestEvent(), raceHolder);
             } catch (Throwable t) { failure.set(t); }
         });
         poster.start();
@@ -145,11 +145,11 @@ public final class CacheConsistencyCheck {
         check(!poster.isAlive() && failure.get() == null, "concurrent cache resolution/registration failed: " + failure.get());
         raceBus.addListener(EventPriority.NORMAL, false, TestEvent.class, raceListener);
         int before = raceHits.get();
-        FastDispatch.post(new TestEvent(), raceHolder);
+        FastDispatch.post(raceBus, new TestEvent(), raceHolder);
         check(raceHits.get() == before + 1, "completed registration must not resurrect an old empty snapshot");
         raceBus.unregister(raceListener);
         before = raceHits.get();
-        FastDispatch.post(new TestEvent(), raceHolder);
+        FastDispatch.post(raceBus, new TestEvent(), raceHolder);
         check(raceHits.get() == before, "completed unregister must not resurrect an old live snapshot");
         System.out.println("CACHE CONSISTENCY CHECK PASSED");
     }
