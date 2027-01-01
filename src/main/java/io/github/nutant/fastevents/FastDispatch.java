@@ -20,24 +20,12 @@ public final class FastDispatch {
 
     // Rewritten sites keep the original MinecraftForge.EVENT_BUS operand on the stack.
     public static boolean post(IEventBus ignoredBus, Event event, Holder holder) {
-        return post(event, holder);
-    }
-
-    public static boolean postFixed(IEventBus ignoredBus, Event event, Holder holder) {
-        return postFixed(event, holder);
-    }
-
-    public static boolean postWrapped(IEventBus ignoredBus, Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
-        return postWrapped(event, invoker, holder);
-    }
-
-    public static boolean post(Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
         ListenerList list = event.getListenerList();
         return FastEventBus.dispatch(event, holder.state(BUS, event.getClass(), list), list);
     }
 
-    public static boolean postFixed(Event event, Holder holder) {
+    public static boolean postFixed(IEventBus ignoredBus, Event event, Holder holder) {
         if (FastEventBus.shutdown) return false;
         Object cached = holder.cache;
         if (cached instanceof Fixed fixed) {
@@ -59,7 +47,7 @@ public final class FastDispatch {
 
     private record Fixed(FastEventBus.EventState state, CachedListenerList list, Object slot) {}
 
-    public static boolean postWrapped(Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
+    public static boolean postWrapped(IEventBus ignoredBus, Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
         if (FastEventBus.shutdown) return false;
         ListenerList list = event.getListenerList();
         return FastEventBus.dispatchWrapped(event, invoker, holder.state(BUS, event.getClass(), list), list);

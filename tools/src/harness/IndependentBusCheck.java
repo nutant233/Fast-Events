@@ -116,7 +116,7 @@ public final class IndependentBusCheck implements IEventExceptionHandler {
 
     private void child(String label) {
         Child e = new Child();
-        boolean result = fast == null ? saved.post(e) : FastDispatch.postFixed(e, childSite);
+        boolean result = fast == null ? saved.post(e) : FastDispatch.postFixed(saved, e, childSite);
         trace.add(label + " " + result + " " + e.calls + " " + e.getPhase());
     }
 

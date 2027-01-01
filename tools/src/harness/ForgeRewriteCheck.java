@@ -40,17 +40,17 @@ public final class ForgeRewriteCheck extends ClassLoader {
         var holder = FastDispatch.holder();
         saved.addListener(EventPriority.NORMAL, false, Probe.class, e -> e.hits++);
         Probe stopped = new Probe();
-        FastDispatch.postFixed(stopped, holder);
+        FastDispatch.postFixed(saved, stopped, holder);
         if (stopped.hits != 0) throw new AssertionError("startShutdown lost");
         saved.start();
         for (int i = 0; i < 101; i++) {
             Probe e = new Probe();
-            FastDispatch.postFixed(e, holder);
+            FastDispatch.postFixed(saved, e, holder);
             if (e.hits != 1) throw new AssertionError("probe " + i);
         }
         saved.addListener(EventPriority.NORMAL, false, Probe.class, e -> e.hits++);
         Probe late = new Probe();
-        FastDispatch.postFixed(late, holder);
+        FastDispatch.postFixed(saved, late, holder);
         if (late.hits != 2) throw new AssertionError("late registration");
         System.out.println("FORGE INITIALIZER PASSED " + saved.getClass().getName());
     }

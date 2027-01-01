@@ -61,26 +61,26 @@ public final class CacheConsistencyCheck {
         var holder = FastDispatch.holder();
         var fixed = FastDispatch.holder();
         var state = BUS.stateFor(Child.class);
-        FastDispatch.post(new Child(), holder);
-        FastDispatch.postFixed(new Child(), fixed);
+        FastDispatch.post(SAVED, new Child(), holder);
+        FastDispatch.postFixed(SAVED, new Child(), fixed);
         AtomicInteger hits = new AtomicInteger();
         Consumer<Child> listener = e -> hits.incrementAndGet();
         var empty = state.snapshot;
         SAVED.addListener(EventPriority.NORMAL, false, Child.class, listener);
         check(state.snapshot == empty, "registration discarded the empty snapshot");
-        for (int i = 0; i < 100; i++) FastDispatch.post(new Child(), holder);
+        for (int i = 0; i < 100; i++) FastDispatch.post(SAVED, new Child(), holder);
         check(hits.get() == 100 && state.snapshot.dispatcher != null, "late add after empty cache");
 
         ParentListener parent = new ParentListener();
         SAVED.register(parent);
-        FastDispatch.postFixed(new Child(), fixed);
-        FastDispatch.post(new Child(), holder);
+        FastDispatch.postFixed(SAVED, new Child(), fixed);
+        FastDispatch.post(SAVED, new Child(), holder);
         check(parent.hits == 2 && hits.get() == 102, "inherited listener missing on cached child");
         SAVED.post(new Parent());
         SAVED.unregister(parent);
         check(BUS.stateFor(Parent.class).snapshot == null, "parent snapshot retained until next post");
         check(state.snapshot == null, "inherited listener retained until next post");
-        FastDispatch.postFixed(new Child(), fixed);
+        FastDispatch.postFixed(SAVED, new Child(), fixed);
         check(parent.hits == 3 && hits.get() == 103, "parent unregister must preserve child listener");
         var warmup = state.snapshot;
         Consumer<Child> pending = e -> hits.incrementAndGet();
@@ -89,8 +89,8 @@ public final class CacheConsistencyCheck {
         check(state.snapshot == warmup, "unposted listener discarded an unrelated snapshot");
         SAVED.unregister(listener);
         check(state.snapshot == null, "removed listener retained in warmup snapshot");
-        FastDispatch.post(new Child(), holder);
-        FastDispatch.postFixed(new Child(), fixed);
+        FastDispatch.post(SAVED, new Child(), holder);
+        FastDispatch.postFixed(SAVED, new Child(), fixed);
         check(hits.get() == 103 && parent.hits == 3, "stale listener after unregister");
         check(state == BUS.stateFor(Child.class), "event state identity changed");
     }
@@ -104,11 +104,11 @@ public final class CacheConsistencyCheck {
         AtomicInteger calls = new AtomicInteger();
         IEventListener listener = event -> calls.incrementAndGet();
         list.register(id, EventPriority.NORMAL, listener);
-        for (int i = 0; i < 100; i++) FastDispatch.postFixed(new Child(), holder);
+        for (int i = 0; i < 100; i++) FastDispatch.postFixed(SAVED, new Child(), holder);
         var snapshot = BUS.stateFor(Child.class).snapshot;
         check(snapshot.original == list.getListeners(id) && snapshot.dispatcher != null, "native array not reused");
         list.unregister(id, listener);
-        FastDispatch.postFixed(new Child(), holder);
+        FastDispatch.postFixed(SAVED, new Child(), holder);
         check(calls.get() == 100, "direct removal left a stale dispatcher");
     }
 
@@ -117,14 +117,14 @@ public final class CacheConsistencyCheck {
         field.setAccessible(true);
         int id = field.getInt(BUS);
         var holder = FastDispatch.holder();
-        FastDispatch.postFixed(new FixedProbe(), holder);
+        FastDispatch.postFixed(SAVED, new FixedProbe(), holder);
         int reads = FixedProbe.reads;
         AtomicInteger calls = new AtomicInteger();
         IEventListener listener = event -> calls.incrementAndGet();
         FixedProbe.LIST.register(id, EventPriority.NORMAL, listener);
-        for (int i = 0; i < 100; i++) FastDispatch.postFixed(new FixedProbe(), holder);
+        for (int i = 0; i < 100; i++) FastDispatch.postFixed(SAVED, new FixedProbe(), holder);
         FixedProbe.LIST.unregister(id, listener);
-        FastDispatch.postFixed(new FixedProbe(), holder);
+        FastDispatch.postFixed(SAVED, new FixedProbe(), holder);
         check(calls.get() == 100 && FixedProbe.reads == reads, "fixed list was stale or repeatedly fetched");
 
         var node = new ClassNode();
@@ -135,7 +135,7 @@ public final class CacheConsistencyCheck {
         for (int i = 0; i < 10; i++) {
             var event = new VariableProbe();
             event.second = i % 2 != 0;
-            FastDispatch.postFixed(event, variable);
+            FastDispatch.postFixed(SAVED, event, variable);
         }
         VariableProbe.SECOND.unregister(id, listener);
         check(calls.get() == 105, "fixed event type pinned a variable listener list");
@@ -174,17 +174,17 @@ public final class CacheConsistencyCheck {
         for (int round = 0; round < 4; round++) {
             for (int i = 0; i < 99; i++) {
                 Hot e = new Hot();
-                FastDispatch.post(e, holder);
+                FastDispatch.post(SAVED, e, holder);
                 check(e.hits == 1 + round % 2, "stale listeners during warmup");
             }
             var snapshot = state.snapshot;
             check(snapshot.postCount == 99 && snapshot.dispatcher == null, "generation before post 100");
             Hot e = new Hot();
-            FastDispatch.postFixed(e, fixed);
+            FastDispatch.postFixed(SAVED, e, fixed);
             check(e.hits == 1 + round % 2, "post 100 delivered incorrectly");
             snapshot = state.snapshot;
             check(snapshot.dispatcher != null && state.generationCount == round + 1, "generation at post 100");
-            FastDispatch.post(new Hot(), holder);
+            FastDispatch.post(SAVED, new Hot(), holder);
             check(state.snapshot == snapshot && state.generationCount == round + 1, "duplicate generation");
 
             // Age only the first invalidation: #1..3 span over 60s, #2..4 are within 60s.
@@ -202,7 +202,7 @@ public final class CacheConsistencyCheck {
         }
         for (int i = 0; i < 250; i++) {
             Hot e = new Hot();
-            FastDispatch.post(e, holder);
+            FastDispatch.post(SAVED, e, holder);
             check(e.hits == 1, "fallback retained unregistered listener");
         }
         check(state.snapshot.dispatcher == null && state.generationCount == 4, "fallback regenerated");
@@ -216,7 +216,7 @@ public final class CacheConsistencyCheck {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread poster = new Thread(() -> {
             try {
-                while (running.get()) FastDispatch.post(new ConcurrentProbe(), holder);
+                while (running.get()) FastDispatch.post(SAVED, new ConcurrentProbe(), holder);
             } catch (Throwable t) { failure.set(t); }
         });
         poster.setDaemon(true);
@@ -233,10 +233,10 @@ public final class CacheConsistencyCheck {
         check(!poster.isAlive() && failure.get() == null, "concurrent registration failed: " + failure.get());
         int before = hits.get();
         SAVED.addListener(EventPriority.NORMAL, false, ConcurrentProbe.class, listener);
-        FastDispatch.post(new ConcurrentProbe(), holder);
+        FastDispatch.post(SAVED, new ConcurrentProbe(), holder);
         check(hits.get() == before + 1, "stale empty snapshot after registration");
         SAVED.unregister(listener);
-        FastDispatch.post(new ConcurrentProbe(), holder);
+        FastDispatch.post(SAVED, new ConcurrentProbe(), holder);
         check(hits.get() == before + 1, "stale live snapshot after unregister");
     }
 

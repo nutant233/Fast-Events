@@ -177,17 +177,17 @@ public final class Harness {
         register(bus, WrapEvent.class, hops(dynHits));
         register(bus, BarEvent2.class, hops(dynHits));
         final FastDispatch.Holder dynHolder = FastDispatch.holder();
-        FastDispatch.post(new WrapEvent(), dynHolder);
-        FastDispatch.post(new BarEvent2(), dynHolder);
+        FastDispatch.post(bus, new WrapEvent(), dynHolder);
+        FastDispatch.post(bus, new BarEvent2(), dynHolder);
         check(dynHits[0] == 2, "同一个 Holder 上先后分发两个事件类都应各命中一次，实际 " + dynHits[0]);
 
         final ScreenTickSubscriber screenTick = new ScreenTickSubscriber();
         bus.register(screenTick);
         final FastDispatch.Holder sharedHolder = FastDispatch.holder();
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
-        FastDispatch.post(new EngineUpdateEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new EngineUpdateEvent(), sharedHolder);
         check(screenTick.hits == 1, "mixed holder respects the actual type");
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
         check(screenTick.hits == 2, "mixed holder reuses the first event state");
         bus.unregister(screenTick);
 
