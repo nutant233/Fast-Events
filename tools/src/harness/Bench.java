@@ -54,23 +54,23 @@ public final class Bench {
         switch (which) {
             case "empty-native", "empty-fast", "empty-fixed" -> posts(1, 0, switch (which) {
                 case "empty-native" -> () -> { if (bus.post(new EmptyEvent())) sink++; };
-                case "empty-fixed" -> () -> { if (FastDispatch.postFixed(new EmptyEvent(), holder)) sink++; };
-                default -> () -> { if (FastDispatch.post(new EmptyEvent(), holder)) sink++; };
+                case "empty-fixed" -> () -> { if (FastDispatch.postFixed(bus, new EmptyEvent(), holder)) sink++; };
+                default -> () -> { if (FastDispatch.post(bus, new EmptyEvent(), holder)) sink++; };
             });
             case "one-native", "one-fast", "one-fixed" -> {
                 bus.addListener(EventPriority.NORMAL, false, OneEvent.class, e -> sink++);
                 posts(1, 1, switch (which) {
                     case "one-native" -> () -> { if (bus.post(new OneEvent())) sink++; };
-                    case "one-fixed" -> () -> { if (FastDispatch.postFixed(new OneEvent(), holder)) sink++; };
-                    default -> () -> { if (FastDispatch.post(new OneEvent(), holder)) sink++; };
+                    case "one-fixed" -> () -> { if (FastDispatch.postFixed(bus, new OneEvent(), holder)) sink++; };
+                    default -> () -> { if (FastDispatch.post(bus, new OneEvent(), holder)) sink++; };
                 });
             }
             case "eight-native", "eight-fast", "eight-dispatch-only", "eight-bus", "eight-plain" -> {
                 registerEight(bus);
                 posts(1, 8, switch (which) {
                     case "eight-native", "eight-bus" -> () -> { if (bus.post(new EightEvent())) sink++; };
-                    case "eight-fast" -> () -> { if (FastDispatch.postFixed(new EightEvent(), holder)) sink++; };
-                    default -> () -> { if (FastDispatch.post(new EightEvent(), holder)) sink++; };
+                    case "eight-fast" -> () -> { if (FastDispatch.postFixed(bus, new EightEvent(), holder)) sink++; };
+                    default -> () -> { if (FastDispatch.post(bus, new EightEvent(), holder)) sink++; };
                 });
             }
             case "eight-markers-native", "eight-markers" -> {
@@ -81,13 +81,13 @@ public final class Bench {
                 }
                 posts(1, 8, nativeBus
                         ? () -> { if (bus.post(new MarkedEvent())) sink++; }
-                        : () -> { if (FastDispatch.post(new MarkedEvent(), holder)) sink++; });
+                        : () -> { if (FastDispatch.post(bus, new MarkedEvent(), holder)) sink++; });
             }
             case "asm-native", "asm-fast" -> {
                 bus.register(new AsmListener());
                 posts(1, 8, nativeBus
                         ? () -> { if (bus.post(new AsmEvent())) sink++; }
-                        : () -> { if (FastDispatch.post(new AsmEvent(), holder)) sink++; });
+                        : () -> { if (FastDispatch.post(bus, new AsmEvent(), holder)) sink++; });
             }
             case "arg1-native", "arg1-fast" -> {
                 Arg1Listener listener = new Arg1Listener();
@@ -101,7 +101,7 @@ public final class Bench {
                 bus.addListener(listener::h);
                 posts(1, 8, nativeBus
                         ? () -> { if (bus.post(new Arg1Event())) sink++; }
-                        : () -> { if (FastDispatch.post(new Arg1Event(), holder)) sink++; });
+                        : () -> { if (FastDispatch.post(bus, new Arg1Event(), holder)) sink++; });
             }
             case "generic-native", "generic-fast", "generic-miss-native", "generic-miss-fast" -> {
                 bus.register(new Generic8());
@@ -109,7 +109,7 @@ public final class Bench {
                 Class<?> filter = miss ? Integer.class : String.class;
                 posts(1, miss ? 0 : 8, nativeBus
                         ? () -> { if (bus.post(new GenericBenchEvent<>(filter))) sink++; }
-                        : () -> { if (FastDispatch.post(new GenericBenchEvent<>(filter), holder)) sink++; });
+                        : () -> { if (FastDispatch.post(bus, new GenericBenchEvent<>(filter), holder)) sink++; });
             }
             case "alloc" -> time("allocation", POSTS, 1, 1, () -> {
                 escape = new EightEvent();
@@ -145,7 +145,7 @@ public final class Bench {
                 }
                 time("post", POSTS / 10, 1, count, nativeBus
                         ? () -> { if (bus.post(new WideEvent())) sink++; }
-                        : () -> { if (FastDispatch.post(new WideEvent(), holder)) sink++; });
+                        : () -> { if (FastDispatch.post(bus, new WideEvent(), holder)) sink++; });
             }
             case "alt-native", "alt-shared", "alt-split", "alt3-native", "alt3-shared", "alt3-split",
                     "multi16-native", "multi16-shared", "multi16-split", "multi16-plain" -> {
@@ -164,7 +164,7 @@ public final class Bench {
                     }
                 } : () -> {
                     for (int i = 0; i < types; i++) {
-                        if (FastDispatch.post(MULTI_FACTORIES[i].get(), holders[i])) sink++;
+                        if (FastDispatch.post(bus, MULTI_FACTORIES[i].get(), holders[i])) sink++;
                     }
                 });
             }
@@ -173,7 +173,7 @@ public final class Bench {
                 FastDispatch.Holder[] holders = new FastDispatch.Holder[8];
                 for (int i = 0; i < holders.length; i++) {
                     holders[i] = FastDispatch.holder();
-                    for (int j = 0; j < 100; j++) FastDispatch.post(new EightEvent(), holders[i]);
+                    for (int j = 0; j < 100; j++) FastDispatch.post(bus, new EightEvent(), holders[i]);
                 }
                 checkDispatchers(1);
                 Consumer<ChurnEvent> consumer = e -> sink++;
@@ -183,7 +183,7 @@ public final class Bench {
                 }
                 checkDispatchers(1);
                 posts(holders.length, 8, () -> {
-                    for (var site : holders) FastDispatch.post(new EightEvent(), site);
+                    for (var site : holders) FastDispatch.post(bus, new EightEvent(), site);
                 });
             }
             case "dispatcher-churn", "churn-native", "churn-fast" -> {

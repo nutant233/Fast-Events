@@ -79,7 +79,7 @@ public final class LpScenario {
     }
 
     private static void post(final Event event) {
-        FastDispatch.post(event, FastDispatch.holder());
+        FastDispatch.post(MinecraftForge.EVENT_BUS, event, FastDispatch.holder());
     }
 
     private static void check(final boolean condition, final String message) {

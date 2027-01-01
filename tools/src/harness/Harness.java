@@ -76,7 +76,7 @@ public final class Harness {
                         && PostCallRewriter.HELPER.equals(call.owner)
                         && ("post".equals(call.name) || "postFixed".equals(call.name)
                             || "postWrapped".equals(call.name))) {
-                    check(!call.desc.contains(PostCallRewriter.BUS_DESC), "post descriptor omits bus");
+                    check(call.desc.startsWith("(" + PostCallRewriter.BUS_DESC), "post descriptor retains bus");
                 }
             }
         }
@@ -85,8 +85,8 @@ public final class Harness {
         var plugin = new io.github.nutant.fastevents.FastEventsPlugin();
         int flags = plugin.processClassWithFlags(cpw.mods.modlauncher.serviceapi.ILaunchPluginService.Phase.AFTER,
                 semanticsNode, org.objectweb.asm.Type.getObjectType(semanticsNode.name), "offline");
-        check(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES,
-                "branches need recomputed frames");
+        check(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_MAXS,
+                "preserve branch frames (#7)");
         check(count(semanticsNode,"postFixed",PostCallRewriter.HELPER)==4, "nested and conditional posts rewritten");
         final Class<?> semantics = define("test.PostSemantics", write(semanticsNode));
         Method logout = semantics.getMethod("logout", Integer.class);
@@ -176,17 +176,17 @@ public final class Harness {
         register(bus, WrapEvent.class, hops(dynHits));
         register(bus, BarEvent2.class, hops(dynHits));
         final FastDispatch.Holder dynHolder = FastDispatch.holder();
-        FastDispatch.post(new WrapEvent(), dynHolder);
-        FastDispatch.post(new BarEvent2(), dynHolder);
+        FastDispatch.post(bus, new WrapEvent(), dynHolder);
+        FastDispatch.post(bus, new BarEvent2(), dynHolder);
         check(dynHits[0] == 2, "同一个 Holder 上先后分发两个事件类都应各命中一次，实际 " + dynHits[0]);
 
         final ScreenTickSubscriber screenTick = new ScreenTickSubscriber();
         bus.register(screenTick);
         final FastDispatch.Holder sharedHolder = FastDispatch.holder();
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
-        FastDispatch.post(new EngineUpdateEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new EngineUpdateEvent(), sharedHolder);
         check(screenTick.hits == 1, "mixed holder respects the actual type");
-        FastDispatch.post(new ScreenTickEvent(), sharedHolder);
+        FastDispatch.post(bus, new ScreenTickEvent(), sharedHolder);
         check(screenTick.hits == 2, "mixed holder reuses the first event state");
         bus.unregister(screenTick);
 
@@ -228,13 +228,13 @@ public final class Harness {
 
         // a listener object registered after the "nobody listens" answer was cached must still be dispatched
         final FastDispatch.Holder lateRegisterHolder = FastDispatch.holder();
-        FastDispatch.post(new LateEvent(), lateRegisterHolder);
+        FastDispatch.post(bus, new LateEvent(), lateRegisterHolder);
         final LateSubscriber lateSubscriber = new LateSubscriber();
         bus.register(lateSubscriber);
-        FastDispatch.post(new LateEvent(), lateRegisterHolder);
+        FastDispatch.post(bus, new LateEvent(), lateRegisterHolder);
         check(lateSubscriber.hits == 1, "register 注册的监听器应收到事件，实际 " + lateSubscriber.hits);
         bus.unregister(lateSubscriber);
-        FastDispatch.post(new LateEvent(), lateRegisterHolder);
+        FastDispatch.post(bus, new LateEvent(), lateRegisterHolder);
         check(lateSubscriber.hits == 1, "unregister 之后不应再收到，实际 " + lateSubscriber.hits);
 
         System.out.println();
@@ -304,7 +304,7 @@ public final class Harness {
         final Method addMethodRefListener = target.getMethod("addMethodRefListener");
         addMethodRefListener.invoke(null);
         final Class<?> methodRefEvent = Class.forName("test.TestTarget$MethodRefEvent", true, target.getClassLoader());
-        FastDispatch.post((Event) methodRefEvent.getConstructor().newInstance(), FastDispatch.holder());
+        FastDispatch.post(bus, (Event) methodRefEvent.getConstructor().newInstance(), FastDispatch.holder());
         check(test.Counters.methodRefHits == 1,
                 "一参 addListener(Consumer) + 方法引用应注册成功并正常分发，实际 " + test.Counters.methodRefHits);
 
@@ -419,21 +419,10 @@ public final class Harness {
     }
 
     private static byte[] write(final ClassNode node) {
-        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS) {
             @Override
             protected String getCommonSuperClass(final String type1, final String type2) {
-                try {
-                    final ClassLoader loader = Harness.class.getClassLoader();
-                    Class<?> c1 = Class.forName(type1.replace('/', '.'), false, loader);
-                    final Class<?> c2 = Class.forName(type2.replace('/', '.'), false, loader);
-                    if (c1.isAssignableFrom(c2)) return type1;
-                    if (c2.isAssignableFrom(c1)) return type2;
-                    if (c1.isInterface() || c2.isInterface()) return "java/lang/Object";
-                    do { c1 = c1.getSuperclass(); } while (!c1.isAssignableFrom(c2));
-                    return c1.getName().replace('.', '/');
-                } catch (final Throwable t) {
-                    return "java/lang/Object";
-                }
+                throw new AssertionError("Unexpected hierarchy lookup: " + type1 + " / " + type2);
             }
         };
         node.accept(writer);

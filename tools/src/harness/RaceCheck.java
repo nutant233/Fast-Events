@@ -57,7 +57,7 @@ public final class RaceCheck {
                     final Class<? extends Event> type = types.get((int) ((count[0] + offset) % EVENT_CLASSES));
                     try {
                         final RaceEvent event = (RaceEvent) newEvent(type);
-                        FastDispatch.post(event, holder);
+                        FastDispatch.post(bus, event, holder);
                         if (event.deliveries != 1) throw new AssertionError("deliveries: " + event.deliveries);
                     } catch (final Throwable throwable) {
                         FAILURES.add(throwable);

@@ -78,8 +78,7 @@ public final class PostCallRewriter {
 
             SourceValue busSource = receiver(frame, call.desc);
             if (!isForgeBus(busSource)) continue;
-            // Keep MinecraftForge initialization ahead of the event argument on the first post.
-            method.instructions.insert(busSource.insns.iterator().next(), new InsnNode(Opcodes.POP));
+            // Keep the bus on the stack through argument evaluation to preserve branch frames.
 
             final String fieldName = holderName(method, this.holders++);
             addHolderField(classNode, fieldName);
@@ -87,7 +86,7 @@ public final class PostCallRewriter {
             method.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETSTATIC, classNode.name, fieldName, HOLDER_DESC));
             if (WRAPPED_POST_DESC.equals(call.desc)) {
                 method.instructions.set(call, new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "postWrapped",
-                        "(" + EVENT_DESC + INVOKER_DESC + HOLDER_DESC + ")Z", false));
+                        "(" + BUS_DESC + EVENT_DESC + INVOKER_DESC + HOLDER_DESC + ")Z", false));
                 this.postSites++;
                 addedHolder = true;
                 continue;
@@ -97,7 +96,7 @@ public final class PostCallRewriter {
             if (source != null && source.getOpcode() == Opcodes.DUP) source = source.getPrevious();
             boolean fixed = source != null && source.getOpcode() == Opcodes.NEW;
             final MethodInsnNode replacement = new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, fixed ? "postFixed" : "post",
-                    "(" + EVENT_DESC + HOLDER_DESC + ")Z", false);
+                    "(" + BUS_DESC + EVENT_DESC + HOLDER_DESC + ")Z", false);
             method.instructions.set(call, replacement);
             this.postSites++;
             addedHolder = true;

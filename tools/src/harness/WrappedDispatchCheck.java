@@ -29,7 +29,7 @@ public final class WrappedDispatchCheck {
         saved.addListener(EventPriority.HIGH, false, Probe.class, e -> e.hits++);
         saved.addListener(EventPriority.LOW, true, Probe.class, e -> e.hits += 10);
         var holder = FastDispatch.holder();
-        FastDispatch.post(new Probe(), holder);
+        FastDispatch.post(BUS, new Probe(), holder);
         var state = BUS.stateFor(Probe.class);
         var snapshot = state.snapshot;
         int before = snapshot.postCount;
@@ -42,13 +42,13 @@ public final class WrappedDispatchCheck {
             check(e.getPhase() == EventPriority.LOW, "priority markers");
         }
         check(snapshot.postCount == before && snapshot.dispatcher == null, "wrapped counted toward generation");
-        for (int i = 0; i < 100; i++) FastDispatch.post(new Probe(), holder);
+        for (int i = 0; i < 100; i++) FastDispatch.post(BUS, new Probe(), holder);
         check(state.snapshot.dispatcher != null, "normal dispatch did not warm up");
         Probe e = new Probe();
         wrapped(e, holder, state.snapshot.original);
         check(e.hits == 11, "wrapped after generation");
         Probe skipped = new Probe();
-        FastDispatch.postWrapped(skipped, (listener, event) -> {}, holder);
+        FastDispatch.postWrapped(BUS, skipped, (listener, event) -> {}, holder);
         check(skipped.hits == 0, "wrapped invoker must control delivery");
     }
 
@@ -58,7 +58,7 @@ public final class WrappedDispatchCheck {
         saved.register(subscriber);
         saved.addGenericListener(String.class, (GenericProbe<String> e) -> e.hits++);
         var holder = FastDispatch.holder();
-        FastDispatch.post(new GenericProbe<>(String.class), holder);
+        FastDispatch.post(BUS, new GenericProbe<>(String.class), holder);
         var original = BUS.stateFor(GenericProbe.class).snapshot.original;
         GenericProbe<Integer> other = new GenericProbe<>(Integer.class);
         check(!wrapped(other, holder, original) && other.hits == 0, "generic mismatch");
@@ -69,13 +69,13 @@ public final class WrappedDispatchCheck {
         check(!wrapped(matching, holder, original) && matching.hits == 11, "generic match");
         saved.unregister(subscriber);
         GenericProbe<String> after = new GenericProbe<>(String.class);
-        FastDispatch.postWrapped(after, IEventListener::invoke, holder);
+        FastDispatch.postWrapped(BUS, after, IEventListener::invoke, holder);
         check(after.hits == 1, "wrapped retained removed subscriber");
     }
 
     private static boolean wrapped(Event expected, FastDispatch.Holder holder, IEventListener[] original) {
         int[] index = {0};
-        boolean result = FastDispatch.postWrapped(expected, (listener, event) -> {
+        boolean result = FastDispatch.postWrapped(BUS, expected, (listener, event) -> {
             check(event == expected, "event identity");
             check(listener == original[index[0]++], "listener identity/order");
             listener.invoke(event);
@@ -100,11 +100,11 @@ public final class WrappedDispatchCheck {
             var holder = FastDispatch.holder();
             for (int round = 0; round < 2; round++) {
                 if (round == 1) {
-                    for (int i = 0; i < 100; i++) FastDispatch.post(new Probe(), holder);
+                    for (int i = 0; i < 100; i++) FastDispatch.post(bus, new Probe(), holder);
                 }
                 reported[0] = -1;
                 try {
-                    FastDispatch.postWrapped(probe, (listener, e) -> {
+                    FastDispatch.postWrapped(bus, probe, (listener, e) -> {
                         if (!(listener instanceof EventPriority)) {
                             failed[0] = listener;
                             throw expected;

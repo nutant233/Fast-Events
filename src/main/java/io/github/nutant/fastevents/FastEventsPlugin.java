@@ -70,8 +70,8 @@ public final class FastEventsPlugin implements ILaunchPluginService {
         if (ForgeBusRewriter.rewrite(classNode)) return ComputeFlags.COMPUTE_MAXS;
         boolean cached = cacheListenerList(classNode);
         if (PostCallRewriter.referencesBus(classNode) && new PostCallRewriter().rewrite(classNode) > 0) {
-            // Argument branches no longer carry the bus receiver on the stack.
-            return ComputeFlags.COMPUTE_FRAMES;
+            // Preserve frames: hierarchy lookups may load client-only classes on servers (#7).
+            return ComputeFlags.COMPUTE_MAXS;
         }
         return cached ? ComputeFlags.COMPUTE_MAXS : ComputeFlags.NO_REWRITE;
     }
