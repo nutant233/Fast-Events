@@ -2,6 +2,7 @@ package io.github.nutant.fastevents;
 
 import net.minecraftforge.eventbus.ListenerList;
 import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.IEventBusInvokeDispatcher;
 
 /**
@@ -15,6 +16,19 @@ public final class FastDispatch {
 
     public static Holder holder() {
         return new Holder();
+    }
+
+    // Rewritten sites keep the original MinecraftForge.EVENT_BUS operand on the stack.
+    public static boolean post(IEventBus ignoredBus, Event event, Holder holder) {
+        return post(event, holder);
+    }
+
+    public static boolean postFixed(IEventBus ignoredBus, Event event, Holder holder) {
+        return postFixed(event, holder);
+    }
+
+    public static boolean postWrapped(IEventBus ignoredBus, Event event, IEventBusInvokeDispatcher invoker, Holder holder) {
+        return postWrapped(event, invoker, holder);
     }
 
     public static boolean post(Event event, Holder holder) {

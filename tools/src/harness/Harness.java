@@ -77,7 +77,7 @@ public final class Harness {
                         && PostCallRewriter.HELPER.equals(call.owner)
                         && ("post".equals(call.name) || "postFixed".equals(call.name)
                             || "postWrapped".equals(call.name))) {
-                    check(!call.desc.contains(PostCallRewriter.BUS_DESC), "post descriptor omits bus");
+                    check(call.desc.startsWith("(" + PostCallRewriter.BUS_DESC), "post descriptor retains bus");
                 }
             }
         }
@@ -86,8 +86,8 @@ public final class Harness {
         var plugin = new io.github.nutant.fastevents.FastEventsPlugin();
         int flags = plugin.processClassWithFlags(cpw.mods.modlauncher.serviceapi.ILaunchPluginService.Phase.AFTER,
                 semanticsNode, org.objectweb.asm.Type.getObjectType(semanticsNode.name), "offline");
-        check(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_FRAMES,
-                "branches need recomputed frames");
+        check(flags == cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ComputeFlags.COMPUTE_MAXS,
+                "preserve existing frames without loading client types (#7)");
         check(count(semanticsNode,"postFixed",PostCallRewriter.HELPER)==4, "nested and conditional posts rewritten");
         final Class<?> semantics = define("test.PostSemantics", write(semanticsNode));
         Method logout = semantics.getMethod("logout", Integer.class);
@@ -401,21 +401,10 @@ public final class Harness {
     }
 
     private static byte[] write(final ClassNode node) {
-        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS) {
             @Override
             protected String getCommonSuperClass(final String type1, final String type2) {
-                try {
-                    final ClassLoader loader = Harness.class.getClassLoader();
-                    Class<?> c1 = Class.forName(type1.replace('/', '.'), false, loader);
-                    final Class<?> c2 = Class.forName(type2.replace('/', '.'), false, loader);
-                    if (c1.isAssignableFrom(c2)) return type1;
-                    if (c2.isAssignableFrom(c1)) return type2;
-                    if (c1.isInterface() || c2.isInterface()) return "java/lang/Object";
-                    do { c1 = c1.getSuperclass(); } while (!c1.isAssignableFrom(c2));
-                    return c1.getName().replace('.', '/');
-                } catch (final Throwable t) {
-                    return "java/lang/Object";
-                }
+                throw new AssertionError("Unexpected hierarchy lookup: " + type1 + " / " + type2);
             }
         };
         node.accept(writer);
